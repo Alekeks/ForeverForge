@@ -1,0 +1,768 @@
+/**
+ * WoW: Forever Full-Pool Gear Optimizer & Acquisition Path Engine
+ * - Pulls from ALL ~8,419 live acquirable items (drops, quests, vendors, Undermine Reals, crafted, chests, Phase 1 raids)
+ * - Strictly filters by Class, Armor/Weapon Proficiency at exact Level, Faction, and Realistic Level Acquirability
+ * - Scores dynamically using Spec Weights + Level Scaling + Race Racials + Edited Talent Modifiers
+ * - Surfaces per-slot alternates across Acquisition Convenience tiers (Best Overall, Solo/Quest, Dungeon, Crafted/AH, Raid)
+ */
+
+import { CLASSES, RACES, getSpec } from './gameMeta.js';
+
+export const GEAR_SLOTS = [
+  { key: 'Head', label: 'Head', group: 'Armor', itemSlots: ['Head'] },
+  { key: 'Neck', label: 'Neck', group: 'Accessories', itemSlots: ['Neck'] },
+  { key: 'Shoulder', label: 'Shoulder', group: 'Armor', itemSlots: ['Shoulder'] },
+  { key: 'Back', label: 'Back', group: 'Armor', itemSlots: ['Back'] },
+  { key: 'Chest', label: 'Chest', group: 'Armor', itemSlots: ['Chest'] },
+  { key: 'Wrist', label: 'Wrist', group: 'Armor', itemSlots: ['Wrist'] },
+  { key: 'Hands', label: 'Hands', group: 'Armor', itemSlots: ['Hands'] },
+  { key: 'Waist', label: 'Waist', group: 'Armor', itemSlots: ['Waist'] },
+  { key: 'Legs', label: 'Legs', group: 'Armor', itemSlots: ['Legs'] },
+  { key: 'Feet', label: 'Feet', group: 'Armor', itemSlots: ['Feet'] },
+  { key: 'Finger1', label: 'Finger 1', group: 'Accessories', itemSlots: ['Finger'] },
+  { key: 'Finger2', label: 'Finger 2', group: 'Accessories', itemSlots: ['Finger'] },
+  { key: 'Trinket1', label: 'Trinket 1', group: 'Accessories', itemSlots: ['Trinket'] },
+  { key: 'Trinket2', label: 'Trinket 2', group: 'Accessories', itemSlots: ['Trinket'] },
+  { key: 'MainHand', label: 'Main Hand', group: 'Weapons', itemSlots: ['Main Hand', 'One-Hand', 'Two-Hand'] },
+  { key: 'OffHand', label: 'Off Hand', group: 'Weapons', itemSlots: ['Off Hand', 'One-Hand', 'Shield', 'Held In Off-hand'] },
+  { key: 'Ranged', label: 'Ranged / Relic', group: 'Weapons', itemSlots: ['Ranged', 'Thrown', 'Relic'] },
+];
+
+export const QUALITY_META = {
+  1: { name: 'Common', color: '#ffffff', bg: 'rgba(255,255,255,0.06)' },
+  2: { name: 'Uncommon', color: '#1eff00', bg: 'rgba(30,255,0,0.08)' },
+  3: { name: 'Rare', color: '#3b9eff', bg: 'rgba(59,158,255,0.10)' },
+  4: { name: 'Epic', color: '#c47dff', bg: 'rgba(163,53,238,0.12)' },
+  5: { name: 'Legendary', color: '#ff8000', bg: 'rgba(255,128,0,0.13)' },
+};
+
+const DUNGEON_ZONES = new Set([
+  'Ragefire Chasm','Hall of Thanes','Ruins of Lordaeron','Wailing Caverns',
+  'The Deadmines','Shadowfang Keep','Stormwind Stockade','Blackfathom Deeps',
+  'Excavation Site: Wetlands','City of Dalaran','Razorfen Kraul','Gnomeregan',
+  'Scarlet Monastery','The Drowned City','Razorfen Downs',"Krol'dok Stronghold",
+  'Uldaman','Zul\'Farrak','Maraudon','Alcaz Prison',"The Temple of Atal'Hakkar",
+  'Sunken Temple','Blackrock Depths','Dire Maul','Blackrock Spire',
+  'Blackmaw Hold','Scholomance','Stratholme',"Shaper's Terrace",
+]);
+
+export function getConvenienceMeta(score) {
+  if (score >= 82) return { tier: 'easy', label: 'Easy · Solo / Guaranteed', short: 'Easy / Solo', cls: 'conv-easy' };
+  if (score >= 62) return { tier: 'moderate', label: 'Moderate · Dungeon / Crafted', short: 'Moderate', cls: 'conv-mod' };
+  if (score >= 40) return { tier: 'grind', label: 'Farm · Rep / Low Drop / BoP', short: 'Farm / Grind', cls: 'conv-grind' };
+  return { tier: 'rare', label: 'High Effort · Raid / Rare RNG', short: 'Raid / Rare', cls: 'conv-rare' };
+}
+
+export function formatSourceLine(src) {
+  if (!src) return 'Unknown source';
+  const kindLabels = {
+    quest: 'Quest',
+    drop: 'Drop',
+    vendor: 'Vendor',
+    reals: 'Undermine Reals',
+    crafted: 'Crafted',
+    raid: 'Phase 1 Raid',
+    pvp: 'PvP Honor',
+    object: 'World Chest',
+    container: 'Container',
+  };
+  const tag = kindLabels[src.k] || src.k;
+  const parts = [`${tag}: ${src.n}`];
+  if (src.z) parts.push(src.z);
+  if (src.ch && (src.k === 'drop' || src.k === 'raid')) parts.push(`${src.ch}%`);
+  if (src.ex && src.k === 'quest') parts.push(src.ex);
+  else if (src.ex && src.k === 'vendor') parts.push(src.ex);
+  return parts.join(' · ');
+}
+
+export function isItemEquippable(item, classId, level) {
+  const clsInfo = CLASSES[classId];
+  if (!clsInfo) return false;
+  if ((item.req || 0) > level) return false;
+  if (item.cmask !== -1 && item.cmask !== 0 && (item.cmask & clsInfo.bit) === 0) return false;
+
+  if (item.cls === 'Armor') {
+    const reqArmorLvl = clsInfo.armor[item.sub];
+    if (reqArmorLvl === undefined || level < reqArmorLvl) return false;
+    // Relics: ensure class matches specific relic subclass
+    if (item.slot === 'Relic' && item.sub !== clsInfo.relicType) return false;
+    return true;
+  }
+
+  if (item.cls === 'Weapon') {
+    if (!clsInfo.weapons.has(item.sub)) return false;
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Returns the best (most convenient) eligible source for this character's faction, class, level, and content filters.
+ * Returns null if the item cannot normally be acquired at this level/faction/content setting.
+ */
+export function getBestEligibleSource(item, { classId, faction, level, includeDungeons, includeRaids, includePvp = false }) {
+  const className = CLASSES[classId].name;
+  let best = null;
+  let bestConv = -1;
+
+  for (const s of item.src || []) {
+    // Faction check
+    if (s.f !== 'B' && s.f !== faction) continue;
+    // Class-specific quest check
+    if (s.cr && s.cr !== className) continue;
+
+    // Content scope checks
+    const isRaid = s.k === 'raid';
+    const isPvp = s.k === 'pvp';
+    const isDungeon = DUNGEON_ZONES.has(s.z) || s.k === 'reals';
+    if (isRaid && (!includeRaids || level < 58)) continue;
+    if (isPvp && !includePvp) continue;
+    if (isDungeon && !includeDungeons) continue;
+    if (s.k === 'reals' && level < 58) continue;
+
+    // Realistic Level Acquirability Check
+    const minLvl = s.ml || item.req || item.lh || 1;
+    const maxLvl = s.xl || minLvl;
+
+    // Items with req === 0 (like Engineering goggles/trinkets or quest rewards) still cannot be realistically acquired far above charLevel
+    if ((item.req || 0) === 0 && (item.ilvl || 0) > level + 10) {
+      continue;
+    }
+
+    if (s.k === 'quest') {
+      // Must meet quest pickup level AND quest level must be realistically completable (+3 levels)
+      if (minLvl > level) continue;
+      if (maxLvl > level + 3) continue;
+    } else if (s.k === 'drop') {
+      // If BoE world drop (non-dungeon), can be acquired via AH as long as req <= level (and mob not massively above level)
+      if (!item.bop && !isDungeon) {
+        if ((item.req || 0) > level) continue;
+        if (minLvl > level + 6) continue;
+      } else {
+        // BoP / Dungeon boss drop: boss must be realistically killable at character level
+        if (minLvl > level + 4) continue;
+      }
+    } else if (s.k === 'crafted') {
+      if ((item.req || 0) > level) continue;
+      if (minLvl > level + 3) continue;
+    } else if (s.k === 'vendor' || s.k === 'pvp') {
+      if ((item.req || 0) > level) continue;
+      if (minLvl > level + 2) continue;
+    } else if (s.k === 'object' || s.k === 'container') {
+      if (minLvl > level + 4) continue;
+    }
+
+    let conv = s.c || 50;
+    // Penalize opposite-faction capital dungeon (e.g., Horde running Stormwind Stockade, Alliance running RFC)
+    if (s.opp === faction) {
+      conv = Math.max(12, conv - 38);
+    }
+    // Slight convenience penalty when item's boss/quest is 2–4 levels above player (harder group/solo)
+    if (maxLvl > level + 1 && s.k !== 'raid') {
+      conv = Math.max(15, conv - (maxLvl - level) * 4);
+    }
+
+    if (conv > bestConv) {
+      bestConv = conv;
+      best = { ...s, effConv: Math.round(conv) };
+    }
+  }
+
+  return best;
+}
+
+export function buildEffectiveWeights(classId, specId, raceId, level, talentMods) {
+  const spec = getSpec(classId, specId);
+  const race = RACES[raceId];
+  const w = { ...spec.weights };
+
+  // Apply edited talent stat-weight deltas
+  for (const [k, delta] of Object.entries(talentMods?.weightDeltas || {})) {
+    w[k] = (w[k] || 0) + delta;
+  }
+
+  // Racial tweaks (e.g., Human Spirit +10%)
+  if (race?.mods?.spiritMult && w.spi) {
+    w.spi = +(w.spi * race.mods.spiritMult).toFixed(2);
+  }
+
+  // Level-adaptive scaling: while leveling (< 52), Hit & Defense matter less than raw main stats/DPS/Stamina
+  if (level < 52) {
+    const endgameFactor = Math.max(0.35, (level - 10) / 45);
+    if (w.hit) w.hit = +(w.hit * endgameFactor).toFixed(2);
+    if (w.exp) w.exp = +(w.exp * endgameFactor).toFixed(2);
+    if (w.def) w.def = +(w.def * Math.max(0.5, endgameFactor)).toFixed(2);
+    w.sta = +((w.sta || 0.4) + 0.35).toFixed(2);
+  }
+
+  return w;
+}
+
+export function scoreItem(item, weights, spec, level, slotRole = 'normal', hitValueMult = 1.0) {
+  let score = 0;
+
+  // Primary stats
+  if (item.str) score += item.str * (weights.str || 0);
+  if (item.agi) score += item.agi * (weights.agi || 0);
+  if (item.sta) score += item.sta * (weights.sta || 0);
+  if (item.int) score += item.int * (weights.int || 0);
+  if (item.spi) score += item.spi * (weights.spi || 0);
+
+  // Armor (important for tanks, minor survivability tiebreaker for everyone else)
+  if (item.arm) {
+    const armW = weights.arm || 0.008;
+    // Don't let armor cause a healer/caster to pick useless plate/mail over real stats
+    score += item.arm * armW;
+  }
+
+  // Attack Power / Ranged AP / Feral AP
+  if (item.ap) score += item.ap * (weights.ap || 0);
+  if (item.rap) score += item.rap * (weights.rap || 0);
+  if (item.fap && (spec.id === 'feral_cat' || spec.id === 'feral_bear')) {
+    score += item.fap * (weights.fap || 1.0);
+  }
+
+  // Spell Power / Healing Power / School Power (WoW: Forever unified SP & 3:1 healing/damage)
+  if (item.sp) score += item.sp * (weights.sp || 0);
+  if (item.heal) score += item.heal * (weights.heal || 0);
+  if (item.sd) score += item.sd * (weights.sd || 0);
+  for (const sk of ['fsp', 'frsp', 'ssp', 'nsp', 'asp', 'hsp']) {
+    if (item[sk] && weights[sk]) score += item[sk] * weights[sk];
+  }
+
+  // Unified Hit / Crit / Expertise / Haste
+  if (item.hit) score += item.hit * (weights.hit || 0) * hitValueMult;
+  if (item.crit) score += item.crit * (weights.crit || 0);
+  if (item.exp) score += item.exp * (weights.exp || 0);
+  if (item.haste) score += item.haste * (weights.haste || 0);
+
+  // Tank stats & MP5
+  if (item.def) score += item.def * (weights.def || 0);
+  if (item.dodge) score += item.dodge * (weights.dodge || 0);
+  if (item.parry) score += item.parry * (weights.parry || 0);
+  if (item.blk) score += item.blk * (weights.blk || 0);
+  if (item.bv) score += item.bv * (weights.bv || 0);
+  if (item.mp5) score += item.mp5 * (weights.mp5 || 0);
+
+  // Weapon DPS & Speed logic
+  if (item.cls === 'Weapon' && item.dps) {
+    if (slotRole === 'ranged') {
+      if (spec.roleKey === 'ranged') {
+        score += item.dps * (weights.rdps || 16);
+        if (spec.slowWeapon && item.spd >= 2.7) score += (item.spd - 2.4) * 18;
+      } else if (item.sub === 'Wand') {
+        // Casters love wand DPS while leveling, stats at 60
+        score += item.dps * (level < 55 ? 2.2 : 0.45);
+      } else {
+        // Melee/tank stat stick ranged slot: almost pure stats, tiny DPS tiebreaker
+        score += item.dps * 0.15;
+      }
+    } else if (slotRole === 'offhand') {
+      // Off-hand weapon DPS scaled down compared to MH; fast OH favored for Combat/Fury
+      score += item.dps * (weights.dps || 0) * 0.55;
+      if (spec.roleKey === 'melee' && item.spd && item.spd <= 1.9) {
+        score += 10;
+      }
+    } else {
+      // Main Hand or Two-Hand
+      const isFeral = spec.id === 'feral_cat' || spec.id === 'feral_bear';
+      if (isFeral) {
+        // Feral Druids scale off Feral AP & stats, only minor weapon DPS while leveling
+        score += item.dps * (level < 40 ? 1.8 : 0.4);
+      } else if (spec.roleKey === 'caster' || spec.roleKey === 'healer') {
+        score += item.dps * (level < 25 ? 0.5 : 0.05);
+      } else {
+        score += item.dps * (weights.dps || 0);
+        // Slow top-end weapon bonus for Arms, Retribution, Enhancement, Combat MH
+        if (spec.slowWeapon && item.spd) {
+          const idealSpd = item.slot === 'Two-Hand' ? 3.3 : 2.5;
+          if (item.spd >= idealSpd) score += (item.spd - idealSpd + 0.3) * 22;
+        }
+      }
+    }
+  }
+
+  // Notable Proc / Use Effects Bonus (so Hand of Justice, Eskhandar, Darkmoon, etc. earn proper credit)
+  if (item.fx) {
+    const fl = item.fx.toLowerCase();
+    if (fl.includes('extra attack') && spec.roleKey === 'melee') score += 52;
+    if (fl.includes('feral combat skill') && (spec.id === 'feral_cat' || spec.id === 'feral_bear')) score += 45;
+    if (fl.includes('restores') && fl.includes('mana') && (spec.roleKey === 'caster' || spec.roleKey === 'healer')) score += 22;
+    if (fl.includes('chance on hit') && spec.roleKey === 'melee') score += 10;
+    if (fl.includes('use:') && item.slot === 'Trinket') score += 28;
+    if (fl.includes('weapon damage') && spec.roleKey === 'melee') score += 14;
+    if (fl.includes('armor penetration') && spec.roleKey === 'melee') score += 15;
+    if (fl.includes('healing received') && spec.roleKey === 'tank') score += 26;
+    if (fl.includes('block') && fl.includes('damage') && spec.roleKey === 'tank') score += 20;
+    if (fl.includes('holy strike') && spec.id === 'retribution') score += 30;
+    if (fl.includes('stormstrike') && spec.id === 'enhancement') score += 30;
+    if (fl.includes('legendary')) score += 80;
+  }
+
+  // Relic slot baseline value so class relics always rank cleanly when present
+  if (item.slot === 'Relic') {
+    score += item.ilvl * 1.4 + (item.q || 1) * 10;
+  }
+
+  // Tiny item-level & armor-proficiency tiebreaker so equal-stat gear favors proper armor type & higher ilvl
+  if (item.cls === 'Armor' && item.sub === spec.armorPref && level >= 40) {
+    score += spec.roleKey === 'tank' ? 14 : 2.5;
+  }
+  score += (item.ilvl || 0) * 0.08;
+
+  return +Math.max(0.1, score).toFixed(2);
+}
+
+/**
+ * Combines raw item Power Score with Acquisition Convenience according to user's convenienceBias (0 = Pure BiS, 1 = Max Convenience).
+ */
+function blendedRankScore(powerScore, maxPowerScore, convenience, convenienceBias) {
+  const normPower = maxPowerScore > 0 ? powerScore / maxPowerScore : 0;
+  const normConv = (convenience || 50) / 100;
+  // Even at high convenience bias, power remains dominant so we never recommend garbage gear
+  const convWeight = convenienceBias * 0.36;
+  return normPower * (1 - convWeight) + normConv * convWeight;
+}
+
+/**
+ * Selects a curated, diverse list of alternates for a slot so the user ALWAYS sees:
+ *  - #1 Pure BiS (highest raw power)
+ *  - Best Easy / Solo / Quest option (convenience >= 82, at least 65% of BiS power)
+ *  - Best Dungeon / Undermine Reals option
+ *  - Best Crafted / AH BoE option
+ *  - Top overall runner-ups
+ */
+function curateSlotOptions(scoredList, convenienceBias, maxOptions = 8) {
+  if (!scoredList.length) return { selected: null, options: [], maxPower: 0 };
+
+  // Sort by pure power first
+  const byPower = [...scoredList].sort((a, b) => b.power - a.power || b.source.effConv - a.source.effConv);
+  const maxPower = byPower[0].power;
+  const bisId = byPower[0].item.id;
+
+  // Compute pctOfBis and blended score for every candidate
+  const enriched = byPower.map((entry) => {
+    const pctOfBis = maxPower > 0 ? Math.min(100, Math.round((entry.power / maxPower) * 100)) : 100;
+    const blended = blendedRankScore(entry.power, maxPower, entry.source.effConv, convenienceBias);
+    return { ...entry, pctOfBis, blended, badges: [] };
+  });
+
+  // Pick the default selected item using convenienceBias (must still be >= 75% of BiS power!)
+  const viableForDefault = enriched.filter((e) => e.pctOfBis >= (convenienceBias > 0.6 ? 72 : 82));
+  const sortedForDefault = [...(viableForDefault.length ? viableForDefault : enriched)].sort(
+    (a, b) => b.blended - a.blended || b.power - a.power
+  );
+  const selected = sortedForDefault[0];
+
+  // Build curated options list (deduplicated by item id)
+  const picked = [];
+  const seen = new Set();
+  const addPick = (entry, badge) => {
+    if (!entry) return;
+    if (seen.has(entry.item.id)) {
+      const existing = picked.find((p) => p.item.id === entry.item.id);
+      if (existing && badge && !existing.badges.includes(badge)) existing.badges.push(badge);
+      return;
+    }
+    const clone = { ...entry, badges: badge ? [badge] : [] };
+    picked.push(clone);
+    seen.add(entry.item.id);
+  };
+
+  // 1. Pure BiS
+  addPick(enriched[0], 'Best in Slot');
+  // 2. Currently selected (if different from Pure BiS)
+  if (selected.item.id !== bisId) {
+    addPick(selected, 'Recommended Fit');
+  }
+  // 3. Best Easy / Solo / Guaranteed Quest or Vendor (>= 60% of BiS)
+  const bestEasy = enriched.find((e) => e.source.effConv >= 82 && e.pctOfBis >= 58);
+  addPick(bestEasy, 'Easiest / Solo');
+
+  // 4. Best Guaranteed Quest Reward
+  const bestQuest = enriched.find((e) => e.source.k === 'quest' && e.pctOfBis >= 55);
+  addPick(bestQuest, 'Quest Reward');
+
+  // 5. Best Undermine Reals Deterministic Vendor (at 60)
+  const bestReals = enriched.find((e) => e.source.k === 'reals' && e.pctOfBis >= 65);
+  addPick(bestReals, 'Undermine Reals');
+
+  // 6. Best Crafted / AH Buyable BoE
+  const bestCraftOrAH = enriched.find(
+    (e) => (e.source.k === 'crafted' || (!e.item.bop && e.source.effConv >= 50)) && e.pctOfBis >= 60
+  );
+  addPick(bestCraftOrAH, 'Crafted / AH');
+
+  // 7. Best Dungeon Drop
+  const bestDungeon = enriched.find((e) => e.source.k === 'drop' && DUNGEON_ZONES.has(e.source.z) && e.pctOfBis >= 60);
+  addPick(bestDungeon, 'Dungeon Drop');
+
+  // Fill remaining slots with top runner-ups by blended score across ALL eligible items
+  const allByBlended = [...enriched].sort((a, b) => b.blended - a.blended || b.power - a.power);
+  for (const e of allByBlended) {
+    if (picked.length >= maxOptions) break;
+    addPick(e, null);
+  }
+
+  // Sort curated options: Pure BiS first, then descending power
+  picked.sort((a, b) => {
+    if (a.item.id === bisId) return -1;
+    if (b.item.id === bisId) return 1;
+    return b.power - a.power;
+  });
+
+  const finalSelected = picked.find((p) => p.item.id === selected.item.id) || picked[0];
+  return { selected: finalSelected, options: picked, maxPower };
+}
+
+/**
+ * Main entry point: generates the complete 17-slot WoW: Forever gear plan + alternates for every slot.
+ */
+export function generateGearPlan(allItems, config, talentMods) {
+  const { classId, specId, raceId, level, includeDungeons, includeRaids, includePvp = false, convenienceBias = 0.35 } = config;
+  const clsInfo = CLASSES[classId];
+  const raceInfo = RACES[raceId];
+  const spec = getSpec(classId, specId);
+  const faction = raceInfo.faction;
+
+  const weights = buildEffectiveWeights(classId, specId, raceId, level, talentMods);
+
+  // Determine effective weapon style from spec + edited talents + level
+  let weaponStyle = talentMods?.weaponOverride || spec.weaponStyle;
+  const canDualWield = level >= clsInfo.dualWieldLevel;
+  if ((weaponStyle === 'dw' || weaponStyle === 'dw_dagger' || weaponStyle === 'dw_sword') && !canDualWield) {
+    weaponStyle = classId === 'rogue' ? '1h_only' : '2h';
+  }
+
+  // Step 1: Filter ENTIRE ~8,241 item pool to strictly eligible & acquirable items
+  const eligible = [];
+  for (const item of allItems) {
+    if (!isItemEquippable(item, classId, level)) continue;
+    const bestSrc = getBestEligibleSource(item, { classId, faction, level, includeDungeons, includeRaids, includePvp });
+    if (!bestSrc) continue;
+    eligible.push({ item, source: bestSrc });
+  }
+
+  // Bucket by item.slot
+  const bySlot = {};
+  for (const entry of eligible) {
+    const sl = entry.item.slot;
+    if (!bySlot[sl]) bySlot[sl] = [];
+    bySlot[sl].push(entry);
+  }
+
+  const slotPlans = {};
+  const usedUniqueIds = new Set();
+
+  // Helper to score & curate a simple armor/accessory slot
+  const solveSingleSlot = (slotKey, itemSlots, slotRole = 'normal', filterFn = null) => {
+    const pool = [];
+    for (const s of itemSlots) {
+      for (const e of bySlot[s] || []) {
+        if (e.item.uniq && usedUniqueIds.has(e.item.id)) continue;
+        if (filterFn && !filterFn(e.item)) continue;
+        const power = scoreItem(e.item, weights, spec, level, slotRole);
+        pool.push({ ...e, power });
+      }
+    }
+    const plan = curateSlotOptions(pool, convenienceBias, 8);
+    if (plan.selected?.item?.uniq) usedUniqueIds.add(plan.selected.item.id);
+    slotPlans[slotKey] = plan;
+  };
+
+  // Armor & Neck/Back
+  for (const k of ['Head', 'Neck', 'Shoulder', 'Back', 'Chest', 'Wrist', 'Hands', 'Waist', 'Legs', 'Feet']) {
+    solveSingleSlot(k, [k]);
+  }
+
+  // Rings (Finger1, Finger2 — avoid duplicate Unique rings!)
+  solveSingleSlot('Finger1', ['Finger']);
+  solveSingleSlot('Finger2', ['Finger'], 'normal', (it) => {
+    const f1 = slotPlans.Finger1?.selected?.item;
+    if (!f1) return true;
+    // Avoid picking the exact same ring twice if unique or if other good rings exist
+    if (it.uniq && it.id === f1.id) return false;
+    return it.id !== f1.id;
+  });
+
+  // Trinkets (Trinket1, Trinket2)
+  solveSingleSlot('Trinket1', ['Trinket']);
+  solveSingleSlot('Trinket2', ['Trinket'], 'normal', (it) => {
+    const t1 = slotPlans.Trinket1?.selected?.item;
+    if (!t1) return true;
+    return it.id !== t1.id;
+  });
+
+  // Ranged / Relic slot
+  if (clsInfo.relicType) {
+    solveSingleSlot('Ranged', ['Relic'], 'ranged', (it) => it.sub === clsInfo.relicType);
+  } else if (clsInfo.rangedType === 'wand') {
+    solveSingleSlot('Ranged', ['Ranged'], 'ranged', (it) => it.sub === 'Wand');
+  } else if (clsInfo.rangedType === 'weapon') {
+    solveSingleSlot('Ranged', ['Ranged', 'Thrown'], 'ranged');
+  } else {
+    slotPlans.Ranged = { selected: null, options: [], maxPower: 0 };
+  }
+
+  // Weapons: Smart 2H vs Dual-Wield vs 1H + Shield/Off-hand resolution!
+  const scorePool = (slots, role, filterFn = null) => {
+    const arr = [];
+    for (const s of slots) {
+      for (const e of bySlot[s] || []) {
+        if (filterFn && !filterFn(e.item)) continue;
+        arr.push({ ...e, power: scoreItem(e.item, weights, spec, level, role) });
+      }
+    }
+    return arr;
+  };
+
+  if (weaponStyle === '1h_shield') {
+    const mhPool = scorePool(['Main Hand', 'One-Hand'], 'mainhand');
+    const shPool = scorePool(['Shield', 'Held In Off-hand'], 'offhand', (it) =>
+      spec.roleKey === 'tank' ? it.slot === 'Shield' : true
+    );
+    slotPlans.MainHand = curateSlotOptions(mhPool, convenienceBias, 8);
+    slotPlans.OffHand = curateSlotOptions(shPool, convenienceBias, 8);
+  } else if (weaponStyle === 'dw' || weaponStyle === 'dw_dagger' || weaponStyle === 'dw_sword') {
+    const mhFilter = weaponStyle === 'dw_dagger' ? (it) => it.sub === 'Dagger' : null;
+    let mhPool = scorePool(['Main Hand', 'One-Hand'], 'mainhand', mhFilter);
+    if (!mhPool.length) mhPool = scorePool(['Main Hand', 'One-Hand'], 'mainhand');
+    slotPlans.MainHand = curateSlotOptions(mhPool, convenienceBias, 8);
+    const mhId = slotPlans.MainHand?.selected?.item?.id;
+    const mhUniq = slotPlans.MainHand?.selected?.item?.uniq;
+    const ohPool = scorePool(['Off Hand', 'One-Hand'], 'offhand', (it) => {
+      if (mhUniq && it.id === mhId) return false;
+      if (weaponStyle === 'dw_dagger' && classId === 'rogue' && level >= 20) return it.sub === 'Dagger' || it.sub === 'One-Handed Sword';
+      return true;
+    });
+    slotPlans.OffHand = curateSlotOptions(ohPool, convenienceBias, 8);
+  } else if (weaponStyle === '1h_only') {
+    const mhPool = scorePool(['Main Hand', 'One-Hand'], 'mainhand');
+    slotPlans.MainHand = curateSlotOptions(mhPool, convenienceBias, 8);
+    slotPlans.OffHand = { selected: null, options: [], maxPower: 0 };
+  } else if (weaponStyle === '2h' || weaponStyle === '2h_feral') {
+    const twoHPool = scorePool(['Two-Hand'], 'mainhand');
+    slotPlans.MainHand = curateSlotOptions(twoHPool, convenienceBias, 8);
+    slotPlans.OffHand = { selected: null, options: [], maxPower: 0, lockedByTwoHand: true };
+  } else {
+    // 'caster' or 'ranged_2h': compare best 2H (Staff/Polearm/2H) vs best 1H + Off-Hand/Shield!
+    const twoHPool = scorePool(['Two-Hand'], 'mainhand');
+    const mhPool = scorePool(['Main Hand', 'One-Hand'], 'mainhand');
+    const ohSlots = clsInfo.armor.Shield
+      ? ['Held In Off-hand', 'Shield']
+      : canDualWield
+        ? ['Off Hand', 'One-Hand']
+        : ['Held In Off-hand'];
+    const ohPool = scorePool(ohSlots, 'offhand');
+
+    const twoHPlan = curateSlotOptions(twoHPool, convenienceBias, 8);
+    const mhPlan = curateSlotOptions(mhPool, convenienceBias, 8);
+    const mhId = mhPlan.selected?.item?.id;
+    const mhUniq = mhPlan.selected?.item?.uniq;
+    const filteredOh = ohPool.filter((e) => !(mhUniq && e.item.id === mhId));
+    const ohPlan = curateSlotOptions(filteredOh, convenienceBias, 8);
+
+    const twoHScore = twoHPlan.selected?.power || 0;
+    const comboScore = (mhPlan.selected?.power || 0) + (ohPlan.selected?.power || 0);
+
+    if (comboScore > twoHScore * 1.02 && mhPlan.selected) {
+      // Combine MH + best 2H alternatives so user can still inspect 2H staves/polearms!
+      const mergedMH = curateSlotOptions([...mhPool, ...twoHPool], convenienceBias, 8);
+      mergedMH.selected = mhPlan.selected;
+      slotPlans.MainHand = mergedMH;
+      slotPlans.OffHand = ohPlan;
+    } else {
+      const mergedMH = curateSlotOptions([...twoHPool, ...mhPool], convenienceBias, 8);
+      mergedMH.selected = twoHPlan.selected || mergedMH.selected;
+      slotPlans.MainHand = mergedMH;
+      slotPlans.OffHand = { ...ohPlan, lockedByTwoHand: slotPlans.MainHand?.selected?.item?.slot === 'Two-Hand' };
+    }
+  }
+
+  return {
+    eligibleCount: eligible.length,
+    weaponStyle,
+    weights,
+    slotPlans,
+  };
+}
+
+/**
+ * Computes the complete live Character Stat Overview for the currently selected 17-slot gear set,
+ * including base level stats, reworked WoW: Forever racials, and active talent bonuses!
+ */
+export function computeStatOverview(equippedMap, config, talentMods) {
+  const { classId, specId, raceId, level } = config;
+  const clsInfo = CLASSES[classId];
+  const raceInfo = RACES[raceId];
+  const spec = getSpec(classId, specId);
+
+  const lvlScale = (0.18 + 0.82 * ((level - 1) / 59));
+  const base = clsInfo.baseStats60;
+
+  const gear = {
+    str: 0, agi: 0, sta: 0, int: 0, spi: 0,
+    arm: 0, ap: 0, rap: 0, fap: 0,
+    sp: 0, sd: 0, heal: 0,
+    hit: 0, crit: 0, exp: 0, haste: 0,
+    def: 0, dodge: 0, parry: 0, blk: 0, bv: 0, mp5: 0,
+    mhDps: 0, ohDps: 0, rDps: 0,
+    ilvlSum: 0, ilvlCount: 0, convSum: 0, convCount: 0,
+    totalPower: 0,
+  };
+
+  const mainHandIs2H = equippedMap.MainHand?.item?.slot === 'Two-Hand';
+
+  for (const [slotKey, entry] of Object.entries(equippedMap)) {
+    if (!entry?.item) continue;
+    if (slotKey === 'OffHand' && mainHandIs2H) continue;
+    const it = entry.item;
+
+    gear.str += it.str || 0;
+    gear.agi += it.agi || 0;
+    gear.sta += it.sta || 0;
+    gear.int += it.int || 0;
+    gear.spi += it.spi || 0;
+    gear.arm += it.arm || 0;
+    gear.ap += it.ap || 0;
+    gear.rap += it.rap || 0;
+    gear.fap += it.fap || 0;
+    gear.sp += it.sp || 0;
+    gear.sd += it.sd || 0;
+    gear.heal += it.heal || 0;
+    gear.hit += it.hit || 0;
+    gear.crit += it.crit || 0;
+    gear.exp += it.exp || 0;
+    gear.haste += it.haste || 0;
+    gear.def += it.def || 0;
+    gear.dodge += it.dodge || 0;
+    gear.parry += it.parry || 0;
+    gear.blk += it.blk || 0;
+    gear.bv += it.bv || 0;
+    gear.mp5 += it.mp5 || 0;
+
+    if (slotKey === 'MainHand' && it.dps) gear.mhDps = it.dps;
+    if (slotKey === 'OffHand' && it.dps) gear.ohDps = it.dps;
+    if (slotKey === 'Ranged' && it.dps) gear.rDps = it.dps;
+
+    if (it.ilvl) { gear.ilvlSum += it.ilvl; gear.ilvlCount += 1; }
+    if (entry.source?.effConv) { gear.convSum += entry.source.effConv; gear.convCount += 1; }
+    gear.totalPower += entry.power || 0;
+  }
+
+  const totalStr = Math.round(base.str * lvlScale) + gear.str;
+  const totalAgi = Math.round(base.agi * lvlScale) + gear.agi;
+  const totalSta = Math.round(base.sta * lvlScale) + gear.sta;
+  const totalInt = Math.round(base.int * lvlScale) + gear.int;
+  const rawSpi = Math.round(base.spi * lvlScale) + gear.spi;
+  const totalSpi = Math.round(rawSpi * (raceInfo.mods.spiritMult || 1));
+
+  // Derived Combat Stats (Classic/Forever formulas)
+  const baseHp = Math.round(base.hp * lvlScale) + totalSta * 10;
+  const totalHp = Math.round(baseHp * (raceInfo.mods.hpMult || 1));
+  const baseMana = base.mana > 0 ? Math.round(base.mana * lvlScale) + totalInt * 15 : 0;
+  const totalMana = Math.round(baseMana * (raceInfo.mods.manaMult || 1));
+
+  let meleeAp = level * 3 + gear.ap;
+  if (classId === 'warrior' || classId === 'paladin' || classId === 'shaman') {
+    meleeAp += totalStr * 2;
+  } else if (classId === 'rogue' || classId === 'hunter') {
+    meleeAp += totalStr + totalAgi;
+  } else if (classId === 'druid') {
+    meleeAp += totalStr * 2 + (specId === 'feral_cat' ? totalAgi : 0) + gear.fap;
+  } else {
+    meleeAp += totalStr;
+  }
+  const rangedAp = level * 2 + totalAgi * 2 + gear.ap + gear.rap;
+
+  const spellPower = gear.sp + gear.sd;
+  const healingPower = gear.sp + gear.heal;
+
+  // Hit & Crit & Expertise & Haste (Unified in WoW: Forever!)
+  const racialHit = raceInfo.mods.hitPct || 0;
+  const talentHit = talentMods?.hitPct || 0;
+  const totalHit = +(gear.hit + racialHit + talentHit).toFixed(2);
+
+  const racialCrit = raceInfo.mods.critPct || 0;
+  const talentCrit = talentMods?.critPct || 0;
+  const agiToCrit = spec.roleKey === 'melee' || spec.roleKey === 'ranged' || spec.roleKey === 'tank'
+    ? totalAgi / (classId === 'hunter' ? 53 : classId === 'rogue' ? 29 : 20)
+    : 0;
+  const intToCrit = spec.roleKey === 'caster' || spec.roleKey === 'healer'
+    ? totalInt / 59.5 + 3.5
+    : 0;
+  const totalCrit = +(gear.crit + racialCrit + talentCrit + agiToCrit + intToCrit).toFixed(2);
+
+  const totalExp = +gear.exp.toFixed(2);
+  const totalHaste = +(gear.haste + (raceInfo.mods.hastePct || 0)).toFixed(2);
+  const totalDefense = level * 5 + gear.def + (talentMods?.defense || 0);
+  const totalDodge = +(gear.dodge + (raceInfo.mods.dodgePct || 0) + (talentMods?.dodgePct || 0) + totalAgi / 20).toFixed(2);
+  const totalParry = +(gear.parry + (talentMods?.parryPct || 0) + (classId === 'warrior' || classId === 'paladin' || classId === 'rogue' || classId === 'hunter' ? 5 : 0)).toFixed(2);
+  const totalBlock = +(gear.blk + (talentMods?.blockPct || 0) + (equippedMap.OffHand?.item?.slot === 'Shield' ? 5 : 0)).toFixed(2);
+
+  // Target caps adjusted for level (at 60 = raid boss target; leveling = same-level/+1 mob target)
+  const hitCapTarget = level >= 58 ? spec.hitCap : (spec.roleKey === 'caster' ? 4 : spec.roleKey === 'healer' ? 0 : 5);
+  const expCapTarget = level >= 58 ? spec.expCap : (spec.expCap > 0 ? 3 : 0);
+
+  return {
+    str: totalStr, agi: totalAgi, sta: totalSta, int: totalInt, spi: totalSpi,
+    gearStr: gear.str, gearAgi: gear.agi, gearSta: gear.sta, gearInt: gear.int, gearSpi: gear.spi,
+    armor: gear.arm + totalAgi * 2,
+    hp: totalHp, mana: totalMana,
+    meleeAp, rangedAp, spellPower, healingPower,
+    hit: totalHit, gearHit: +gear.hit.toFixed(2), racialHit, talentHit, hitCapTarget,
+    crit: totalCrit, gearCrit: +gear.crit.toFixed(2), racialCrit, talentCrit,
+    exp: totalExp, expCapTarget,
+    haste: totalHaste,
+    defense: totalDefense, dodge: totalDodge, parry: totalParry, block: totalBlock, bv: gear.bv,
+    mp5: gear.mp5,
+    mhDps: gear.mhDps, ohDps: gear.ohDps, rDps: gear.rDps,
+    avgIlvl: gear.ilvlCount ? +(gear.ilvlSum / gear.ilvlCount).toFixed(1) : 0,
+    avgConvenience: gear.convCount ? Math.round(gear.convSum / gear.convCount) : 0,
+    totalPower: Math.round(gear.totalPower),
+  };
+}
+
+/**
+ * Groups the currently selected gear set into an actionable Step-by-Step Acquisition Roadmap!
+ */
+export function buildAcquisitionRoadmap(equippedMap) {
+  const groups = {
+    'Guaranteed Quests & Vendors': [],
+    'Crafted & Auction House BoEs': [],
+    '5-Man Dungeons & Undermine Reals': [],
+    'Open World Drops & Farms': [],
+    'Phase 1 Raids (Hyjal / Barrow Deeps / Onyxia)': [],
+  };
+
+  const mainHandIs2H = equippedMap.MainHand?.item?.slot === 'Two-Hand';
+
+  for (const slotDef of GEAR_SLOTS) {
+    const entry = equippedMap[slotDef.key];
+    if (!entry?.item) continue;
+    if (slotDef.key === 'OffHand' && mainHandIs2H) continue;
+
+    const s = entry.source;
+    const row = { slotLabel: slotDef.label, slotKey: slotDef.key, ...entry };
+
+    if (s.k === 'raid') {
+      groups['Phase 1 Raids (Hyjal / Barrow Deeps / Onyxia)'].push(row);
+    } else if (s.k === 'reals' || (DUNGEON_ZONES.has(s.z) && s.k !== 'quest') || (s.k === 'quest' && DUNGEON_ZONES.has(s.z))) {
+      groups['5-Man Dungeons & Undermine Reals'].push(row);
+    } else if (s.k === 'quest' || s.k === 'vendor' || s.k === 'pvp') {
+      groups['Guaranteed Quests & Vendors'].push(row);
+    } else if (s.k === 'crafted' || (!entry.item.bop && s.k === 'drop')) {
+      groups['Crafted & Auction House BoEs'].push(row);
+    } else {
+      groups['Open World Drops & Farms'].push(row);
+    }
+  }
+
+  return Object.entries(groups)
+    .filter(([, rows]) => rows.length > 0)
+    .map(([title, rows]) => ({
+      title,
+      rows: rows.sort((a, b) => (b.source.effConv || 0) - (a.source.effConv || 0)),
+    }));
+}
