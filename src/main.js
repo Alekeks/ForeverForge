@@ -12,6 +12,10 @@ import {
   GEAR_SLOTS, QUALITY_META, getConvenienceMeta, formatSourceLine,
   generateGearPlan, computeStatOverview, buildAcquisitionRoadmap,
 } from './engine/gearEngine.js';
+import {
+  CLASS_ICONS, RACE_ICONS, FACTION_ICONS, SPEC_ICONS, EMPTY_SLOT_ICONS,
+  wowIconUrl, fallbackIconUri, renderWowIcon,
+} from './ui/wowIcons.js';
 
 // ============================================================================
 // Application State
@@ -24,26 +28,26 @@ const state = {
   step: 1, // 1 = Character Forge, 2 = Talent Architect, 3 = Gear Path & Stat Foundry
   classId: 'paladin',
   specId: 'retribution',
-  raceId: 'undead', // Showcase a signature WoW: Forever combo right away!
+  raceId: 'undead',
   level: 60,
 
-  // Editable talent allocation for the active class/spec/level
   talentAlloc: {},
   talentsCustomized: false,
 
-  // Gear generation preferences
-  convenienceBias: 0.35, // 0 = Pure BiS, 0.5 = Balanced, 1 = Max Convenience
+  convenienceBias: 0.35,
   includeDungeons: true,
   includeRaids: true,
   includePvp: false,
 
-  // Generated plan & user slot overrides
   gearPlan: null,
   equipped: {},
   inspectedSlot: null,
   foundryTab: 'slots', // 'slots' | 'roadmap' | 'guide'
   ownedItems: new Set(),
 };
+
+// Map item ID -> item record for fast authentic GameTooltip hover lookups
+const itemById = new Map();
 
 // ============================================================================
 // Utility Helpers
@@ -54,6 +58,18 @@ function esc(str) {
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;');
+}
+
+function getLevelUnlockSummary(classId, level) {
+  const budget = getMaxTalentPoints(level);
+  const notes = [];
+  if (level >= 10) notes.push(`${budget} talent points available`);
+  else notes.push('Talents unlock at level 10');
+  if (level >= 40) notes.push('Dual Spec unlocked');
+  if ((classId === 'warrior' || classId === 'paladin') && level >= 40) notes.push('Plate Armor unlocked');
+  if ((classId === 'hunter' || classId === 'shaman') && level >= 40) notes.push('Mail Armor unlocked');
+  if (level >= 58) notes.push('Undermine Reals & Phase 1 Raids available');
+  return notes.join(' · ');
 }
 
 function summarizeItemStats(it) {
@@ -156,7 +172,7 @@ function runGearGeneration(preserveOverrides = false) {
 }
 
 // ============================================================================
-// Floating Tooltip Controller (for Talent Nodes)
+// Authentic In-Game WoW Floating Tooltip (Talents + Items)
 // ============================================================================
 let tooltipEl = null;
 function ensureTooltip() {
@@ -166,25 +182,6 @@ function ensureTooltip() {
     document.body.appendChild(tooltipEl);
   }
   return tooltipEl;
-}
-
-function showTalentTooltip(ev, treeIdx, tal) {
-  const tt = ensureTooltip();
-  const k = talentKey(treeIdx, tal.r, tal.c);
-  const rank = state.talentAlloc[k] || 0;
-  const currentDesc = formatTalentDesc(tal, Math.max(1, rank));
-  const nextDesc = rank > 0 && rank < tal.max ? formatTalentDesc(tal, rank + 1) : null;
-  const isGold = tal.max === 1 && (tal.r === 2 || tal.r === 3 || tal.r === 4 || tal.r === 6);
-
-  tt.innerHTML = `
-    <div class="tt-name">${esc(tal.name)}${isGold ? ' ★' : ''}</div>
-    <div class="tt-rank">Rank ${rank} / ${tal.max} · Tier ${tal.r + 1} (${tal.r * 5} pts required)</div>
-    <div class="tt-desc">${esc(currentDesc || 'Core WoW: Forever talent.')}</div>
-    ${nextDesc ? `<div class="tt-next"><strong>Next rank (${rank + 1}/${tal.max}):</strong> ${esc(nextDesc)}</div>` : ''}
-    <div class="tt-hint">Left-click: Add rank · Right-click: Refund</div>
-  `;
-  tt.classList.add('visible');
-  positionTooltip(ev);
 }
 
 function positionTooltip(ev) {
@@ -201,6 +198,85 @@ function positionTooltip(ev) {
 
 function hideTooltip() {
   if (tooltipEl) tooltipEl.classList.remove('visible');
+}
+
+function showTalentTooltip(ev, treeIdx, tal) {
+  const tt = ensureTooltip();
+  const k = talentKey(treeIdx, tal.r, tal.c);
+  const rank = state.talentAlloc[k] || 0;
+  const currentDesc = formatTalentDesc(tal, Math.max(1, rank));
+  const nextDesc = rank > 0 && rank < tal.max ? formatTalentDesc(tal, rank + 1) : null;
+  const isGold = tal.max === 1 && (tal.r === 2 || tal.r === 3 || tal.r === 4 || tal.r === 6);
+
+  tt.innerHTML = `
+    <div class="tt-wow-name" style="color:#ffffff">${esc(tal.name)}${isGold ? ' <span style="color:var(--wow-yellow)">★</span>' : ''}</div>
+    <div class="tt-wow-white">Rank ${rank}/${tal.max}</div>
+    <div class="tt-wow-muted" style="margin-bottom:6px">Requires ${tal.r * 5} points in tree</div>
+    <div class="tt-wow-yellow">${esc(currentDesc || 'Core WoW: Forever talent.')}</div>
+    ${nextDesc ? `<div class="tt-wow-green" style="margin-top:7px">Next rank (${rank + 1}/${tal.max}): ${esc(nextDesc)}</div>` : ''}
+    <div class="tt-wow-muted" style="margin-top:7px">Left-click to learn · Right-click to unlearn</div>
+  `;
+  tt.classList.add('visible');
+  positionTooltip(ev);
+}
+
+function showItemTooltip(ev, item, source) {
+  if (!item) return;
+  const tt = ensureTooltip();
+  const qm = QUALITY_META[item.q] || QUALITY_META[1];
+
+  const whiteStats = [];
+  if (item.arm) whiteStats.push(`${item.arm} Armor`);
+  if (item.str) whiteStats.push(`+${item.str} Strength`);
+  if (item.agi) whiteStats.push(`+${item.agi} Agility`);
+  if (item.sta) whiteStats.push(`+${item.sta} Stamina`);
+  if (item.int) whiteStats.push(`+${item.int} Intellect`);
+  if (item.spi) whiteStats.push(`+${item.spi} Spirit`);
+
+  const greenEquips = [];
+  if (item.hit) greenEquips.push(`Equip: Improves your chance to hit by ${item.hit}%.`);
+  if (item.crit) greenEquips.push(`Equip: Improves your chance to get a critical strike by ${item.crit}%.`);
+  if (item.exp) greenEquips.push(`Equip: Increases your Expertise by ${item.exp}%.`);
+  if (item.haste) greenEquips.push(`Equip: Increases your Haste by ${item.haste}%.`);
+  if (item.ap) greenEquips.push(`Equip: +${item.ap} Attack Power.`);
+  if (item.rap) greenEquips.push(`Equip: +${item.rap} Ranged Attack Power.`);
+  if (item.fap) greenEquips.push(`Equip: +${item.fap} Attack Power in Cat, Bear, and Dire Bear forms.`);
+  if (item.sp) greenEquips.push(`Equip: Increases damage and healing done by magical spells by up to ${item.sp}.`);
+  if (item.heal) greenEquips.push(`Equip: Increases healing done by spells by up to ${item.heal}${item.sd ? ` and spell damage by up to ${item.sd}` : ''}.`);
+  else if (item.sd) greenEquips.push(`Equip: Increases damage done by spells by up to ${item.sd}.`);
+  if (item.def) greenEquips.push(`Equip: Increased Defense +${item.def}.`);
+  if (item.dodge) greenEquips.push(`Equip: Increases your chance to dodge by ${item.dodge}%.`);
+  if (item.parry) greenEquips.push(`Equip: Increases your chance to parry by ${item.parry}%.`);
+  if (item.blk) greenEquips.push(`Equip: Increases your chance to block with a shield by ${item.blk}%.`);
+  if (item.bv) greenEquips.push(`Equip: Increases the block value of your shield by ${item.bv}.`);
+  if (item.mp5) greenEquips.push(`Equip: Restores ${item.mp5} mana per 5 sec.`);
+  if (item.fx && !greenEquips.length) greenEquips.push(item.fx);
+  else if (item.fx && (item.fx.toLowerCase().includes('use:') || item.fx.toLowerCase().includes('chance on'))) {
+    greenEquips.push(item.fx);
+  }
+
+  tt.innerHTML = `
+    <div class="tt-wow-name" style="color:${qm.color}">${esc(item.name)}</div>
+    <div class="tt-wow-ilvl">Item Level ${item.ilvl}</div>
+    <div class="tt-wow-bind">${item.bop ? 'Binds when picked up' : 'Binds when equipped'}</div>
+    ${item.uniq ? '<div class="tt-wow-bind">Unique</div>' : ''}
+    <div class="tt-wow-split">
+      <span>${esc(item.slot)}</span>
+      <span>${esc(item.sub)}</span>
+    </div>
+    ${item.dps ? `
+      <div class="tt-wow-split">
+        <span>(${item.dps} damage per second)</span>
+        <span>${item.spd ? `Speed ${Number(item.spd).toFixed(2)}` : ''}</span>
+      </div>
+    ` : ''}
+    ${whiteStats.map((l) => `<div class="tt-wow-white">${esc(l)}</div>`).join('')}
+    ${item.req ? `<div class="tt-wow-white" style="margin-top:3px">Requires Level ${item.req}</div>` : ''}
+    ${greenEquips.map((l) => `<div class="tt-wow-green">${esc(l)}</div>`).join('')}
+    ${source ? `<div class="tt-wow-src">${esc(formatSourceLine(source))}</div>` : ''}
+  `;
+  tt.classList.add('visible');
+  positionTooltip(ev);
 }
 
 // ============================================================================
@@ -234,13 +310,13 @@ function renderTopbar() {
           </button>
           <button class="step-btn ${state.step === 3 ? 'active' : ''}" data-nav-step="3">
             <span class="step-num">3</span>
-            <span class="step-label">${hasGear ? 'Gear &amp; Stats' : 'Generate Gear'}</span>
+            <span class="step-label">${hasGear ? 'Character &amp; Gear' : 'Generate Gear'}</span>
           </button>
         </nav>
 
         <div class="char-pill">
-          <span class="char-dot" style="background:${cls.color}"></span>
-          <span class="char-pill-lvl">Lv ${state.level}</span>
+          ${renderWowIcon(CLASS_ICONS[state.classId], { size: 26, borderColor: cls.color, alt: cls.name, fallbackLabel: cls.name })}
+          <span class="char-pill-lvl" id="topbar-char-lvl">Lv ${state.level}</span>
           <span>${esc(race.name)} <strong style="color:${cls.color}">${esc(spec.name)} ${esc(cls.name)}</strong></span>
         </div>
       </div>
@@ -249,7 +325,6 @@ function renderTopbar() {
 }
 
 function renderStep1Forge() {
-  const cls = CLASSES[state.classId];
   const specs = SPECS[state.classId];
   const validRaces = getRacesForClass(state.classId);
   const allianceRaces = validRaces.filter((r) => r.faction === 'A');
@@ -257,19 +332,11 @@ function renderStep1Forge() {
   const selectedRace = RACES[state.raceId];
   const budget = getMaxTalentPoints(state.level);
 
-  const unlockNotes = [];
-  if (state.level >= 10) unlockNotes.push(`${budget} talent points available`);
-  else unlockNotes.push('Talents unlock at level 10');
-  if (state.level >= 40) unlockNotes.push('Dual Spec unlocked');
-  if ((state.classId === 'warrior' || state.classId === 'paladin') && state.level >= 40) unlockNotes.push('Plate Armor unlocked');
-  if ((state.classId === 'hunter' || state.classId === 'shaman') && state.level >= 40) unlockNotes.push('Mail Armor unlocked');
-  if (state.level >= 58) unlockNotes.push('Undermine Reals & Phase 1 Raids available');
-
   return `
     <div class="page-head">
       <div>
         <h1>Character Forge</h1>
-        <p>Choose your World of Warcraft: Forever class, specialization, race, and level. All armor proficiencies, faction quests, racials, and talent milestones adapt automatically.</p>
+        <p>Select your World of Warcraft: Forever class, specialization, race, and level. Drag the level slider smoothly to preview unlocks, armor proficiencies, and talent budgets at any level 1–60.</p>
       </div>
       <button class="btn btn-primary" id="btn-to-talents">
         Configure Talents (${budget} pts) →
@@ -289,44 +356,60 @@ function renderStep1Forge() {
             const armorTop = c.armor.Plate ? 'Plate (40+)' : c.armor.Mail ? 'Mail (40+)' : c.armor.Leather ? 'Leather' : 'Cloth';
             return `
               <button class="class-card ${cid === state.classId ? 'selected' : ''}" style="--cls-color:${c.color}" data-pick-class="${cid}">
-                <span class="class-card-name">${esc(c.name)}</span>
-                <span class="class-card-meta">${armorTop} · ${c.resource}</span>
+                ${renderWowIcon(CLASS_ICONS[cid], { size: 38, borderColor: cid === state.classId ? c.color : '#68593c', alt: c.name, fallbackLabel: c.name })}
+                <div class="class-card-body">
+                  <span class="class-card-name">${esc(c.name)}</span>
+                  <span class="class-card-meta">${armorTop} · ${c.resource}</span>
+                </div>
               </button>
             `;
           }).join('')}
         </div>
 
         <div class="spec-list">
-          ${specs.map((sp) => `
-            <button class="spec-card ${sp.id === state.specId ? 'selected' : ''}" data-pick-spec="${sp.id}">
-              <div class="spec-top">
-                <span class="spec-name">${esc(sp.name)}</span>
-                <span class="role-tag">${esc(sp.role)}</span>
-              </div>
-              <div class="spec-note">${esc(sp.metaNote)}</div>
-            </button>
-          `).join('')}
+          ${specs.map((sp) => {
+            const sIcon = SPEC_ICONS[`${state.classId}:${sp.id}`] || CLASS_ICONS[state.classId];
+            return `
+              <button class="spec-card ${sp.id === state.specId ? 'selected' : ''}" data-pick-spec="${sp.id}">
+                <div class="spec-head-row">
+                  ${renderWowIcon(sIcon, { size: 36, borderColor: sp.id === state.specId ? '#f2cf78' : '#68593c', alt: sp.name, fallbackLabel: sp.name })}
+                  <div class="spec-top">
+                    <span class="spec-name">${esc(sp.name)}</span>
+                    <span class="role-tag">${esc(sp.role)}</span>
+                  </div>
+                </div>
+                <div class="spec-note">${esc(sp.metaNote)}</div>
+              </button>
+            `;
+          }).join('')}
         </div>
       </div>
 
       <div class="panel">
         <div class="panel-title">
           <span>2. Race &amp; Level</span>
-          <span style="font-family:var(--font-mono);font-size:11px;color:${selectedRace.faction === 'A' ? 'var(--alliance)' : 'var(--horde)'}">
+          <span style="display:inline-flex;align-items:center;gap:6px;font-family:var(--font-mono);font-size:11px;color:${selectedRace.faction === 'A' ? 'var(--alliance)' : 'var(--horde)'}">
+            ${renderWowIcon(FACTION_ICONS[selectedRace.faction], { size: 18, borderColor: selectedRace.faction === 'A' ? '#4c8bf5' : '#e05252', alt: selectedRace.factionName, fallbackLabel: selectedRace.faction })}
             ${selectedRace.factionName}
           </span>
         </div>
 
         ${allianceRaces.length ? `
           <div class="faction-group">
-            <div class="faction-label alliance">Alliance</div>
+            <div class="faction-label alliance">
+              ${renderWowIcon(FACTION_ICONS.A, { size: 18, borderColor: '#4c8bf5', alt: 'Alliance', fallbackLabel: 'A' })}
+              Alliance
+            </div>
             <div class="race-grid">
               ${allianceRaces.map((r) => {
                 const isNew = r.newCombos.includes(state.classId);
                 return `
                   <button class="race-btn ${r.id === state.raceId ? 'selected' : ''}" data-pick-race="${r.id}">
-                    <span class="race-btn-name">${esc(r.name)}</span>
-                    ${r.isNewRace ? '<span class="new-badge">NEW RACE</span>' : isNew ? '<span class="new-badge">NEW COMBO</span>' : ''}
+                    ${renderWowIcon(RACE_ICONS[r.id], { size: 32, borderColor: r.id === state.raceId ? '#f2cf78' : '#4a628a', alt: r.name, fallbackLabel: r.name })}
+                    <div class="race-btn-info">
+                      <span class="race-btn-name">${esc(r.name)}</span>
+                      ${r.isNewRace ? '<span class="new-badge">NEW RACE</span>' : isNew ? '<span class="new-badge">NEW COMBO</span>' : ''}
+                    </div>
                   </button>
                 `;
               }).join('')}
@@ -336,14 +419,20 @@ function renderStep1Forge() {
 
         ${hordeRaces.length ? `
           <div class="faction-group">
-            <div class="faction-label horde">Horde</div>
+            <div class="faction-label horde">
+              ${renderWowIcon(FACTION_ICONS.H, { size: 18, borderColor: '#e05252', alt: 'Horde', fallbackLabel: 'H' })}
+              Horde
+            </div>
             <div class="race-grid">
               ${hordeRaces.map((r) => {
                 const isNew = r.newCombos.includes(state.classId);
                 return `
                   <button class="race-btn ${r.id === state.raceId ? 'selected' : ''}" data-pick-race="${r.id}">
-                    <span class="race-btn-name">${esc(r.name)}</span>
-                    ${r.isNewRace ? '<span class="new-badge">NEW RACE</span>' : isNew ? '<span class="new-badge">NEW COMBO</span>' : ''}
+                    ${renderWowIcon(RACE_ICONS[r.id], { size: 32, borderColor: r.id === state.raceId ? '#f2cf78' : '#8a4646', alt: r.name, fallbackLabel: r.name })}
+                    <div class="race-btn-info">
+                      <span class="race-btn-name">${esc(r.name)}</span>
+                      ${r.isNewRace ? '<span class="new-badge">NEW RACE</span>' : isNew ? '<span class="new-badge">NEW COMBO</span>' : ''}
+                    </div>
                   </button>
                 `;
               }).join('')}
@@ -369,10 +458,10 @@ function renderStep1Forge() {
         <div class="level-card">
           <div class="level-header">
             <div>
-              <div style="font-size:11.5px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.06em;font-weight:700">Character Level</div>
-              <div class="level-unlocks">${unlockNotes.join(' · ')}</div>
+              <div style="font-size:11.5px;color:var(--gold-bright);text-transform:uppercase;letter-spacing:0.06em;font-weight:700">Character Level (Drag Slider)</div>
+              <div class="level-unlocks" id="level-unlocks-readout">${esc(getLevelUnlockSummary(state.classId, state.level))}</div>
             </div>
-            <div class="level-big">Lv ${state.level}</div>
+            <div class="level-big" id="level-big-readout">Lv ${state.level}</div>
           </div>
           <input id="level-slider" class="range-input" type="range" min="1" max="60" value="${state.level}" />
           <div class="milestone-row">
@@ -410,11 +499,14 @@ function renderStep2Talents() {
   const t2 = getTreePoints(state.talentAlloc, 2);
   const tmods = analyzeTalentModifiers(state.classId, state.specId, trees, state.talentAlloc);
 
+  // Representative icon for each tree header
+  const treeHeaderIcons = SPECS[state.classId].slice(0, 3).map((s) => SPEC_ICONS[`${state.classId}:${s.id}`] || CLASS_ICONS[state.classId]);
+
   return `
     <div class="page-head">
       <div>
         <h1>Talent Architect — <span style="color:${cls.color}">${esc(spec.name)} ${esc(cls.name)}</span></h1>
-        <p>Recommended WoW: Forever build pre-loaded for Level ${state.level} (${budget} pts). Edit any node before submitting—your talent choices directly tune weapon style, stat weights, and hit/crit caps during gear generation.</p>
+        <p>Authentic World of Warcraft: Forever 7-row talent trees pre-filled for Level ${state.level} (${budget} pts). Hover any icon for full rank tooltips, left-click to learn, right-click or click <code style="font-family:var(--font-mono)">−</code> to unlearn.</p>
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         <button class="btn btn-secondary" data-nav-step="1">← Back to Character</button>
@@ -426,7 +518,7 @@ function renderStep2Talents() {
       <div class="talent-budget">
         <span class="points-pill">${spent} / ${budget} Points Spent${remaining > 0 ? ` (${remaining} left)` : ''}</span>
         <span class="split-readout">${esc(trees[0].name)} ${t0} / ${esc(trees[1].name)} ${t1} / ${esc(trees[2].name)} ${t2}</span>
-        ${state.level < 10 ? `<span style="font-size:12px;color:var(--gold)">Talent points begin at Level 10 — you can submit immediately for Level ${state.level} gear.</span>` : ''}
+        ${state.level < 10 ? `<span style="font-size:12px;color:var(--wow-yellow)">Talent points begin at Level 10 — you can submit immediately for Level ${state.level} gear.</span>` : ''}
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn btn-secondary btn-sm" id="btn-restore-talents">Restore Recommended</button>
@@ -438,14 +530,13 @@ function renderStep2Talents() {
       <span class="synergy-label">Active Gear Synergies</span>
       ${tmods.synergies.length
         ? tmods.synergies.map((s) => `<span class="synergy-pill">${esc(s)}</span>`).join('')
-        : `<span style="color:var(--text-muted)">Allocate key talents (e.g., hit, crit, weapon spec, or Intellect scaling) to dynamically tune gear scoring.</span>`
+        : `<span style="color:var(--text-muted)">Allocate key talents (hit, crit, weapon spec, or stat scaling) to dynamically tune gear recommendations.</span>`
       }
     </div>
 
     <div class="trees-grid">
       ${trees.map((tree, ti) => {
         const treePts = getTreePoints(state.talentAlloc, ti);
-        // Build 7 rows x 4 cols lookup
         const byPos = {};
         for (const tal of tree.talents) byPos[`${tal.r}-${tal.c}`] = tal;
 
@@ -471,13 +562,16 @@ function renderStep2Talents() {
             else if (cur > 0) clsList.push('active');
             else if (addOk) clsList.push('avail');
             else clsList.push('locked');
-            if (isGold) clsList.push('gold-medal');
+
+            const icUrl = wowIconUrl(tal.ic, 'large');
+            const fbUrl = fallbackIconUri(tal.name, cur >= tal.max ? '#ffd100' : cur > 0 ? '#1eff00' : '#9c7a35');
 
             matrixHtml += `
               <div class="tal-slot">
-                <div class="${clsList.join(' ')}" data-tal-tree="${ti}" data-tal-r="${r}" data-tal-c="${c}">
-                  <div class="tal-title">${esc(tal.name)}</div>
-                  ${remOk ? `<button type="button" class="tal-minus" data-tal-minus="${ti}-${r}-${c}" title="Remove 1 rank">−</button>` : ''}
+                <div class="${clsList.join(' ')}" id="tal-node-${ti}-${r}-${c}" data-tal-tree="${ti}" data-tal-r="${r}" data-tal-c="${c}">
+                  <img src="${icUrl}" alt="${esc(tal.name)}" loading="lazy" decoding="async" onerror="this.onerror=null;this.src='${fbUrl}'" />
+                  ${isGold ? `<span class="tal-gold-star" title="Gold-Medal Talent Milestone">★</span>` : ''}
+                  ${remOk ? `<button type="button" class="tal-minus" data-tal-minus="${ti}-${r}-${c}" title="Unlearn 1 rank">−</button>` : ''}
                   <span class="tal-rank">${cur}/${tal.max}</span>
                 </div>
               </div>
@@ -485,26 +579,97 @@ function renderStep2Talents() {
           }
         }
 
+        const bgStyle = tree.bg ? `background-image:url('${esc(tree.bg)}')` : '';
+
         return `
           <section class="tree-panel">
             <div class="tree-head">
-              <span class="tree-name">${esc(tree.name)}</span>
+              <div class="tree-head-left">
+                ${renderWowIcon(treeHeaderIcons[ti], { size: 28, borderColor: '#c99c3e', alt: tree.name, fallbackLabel: tree.name })}
+                <span class="tree-name">${esc(tree.name)}</span>
+              </div>
               <span class="tree-pts">${treePts} pts</span>
             </div>
-            <div class="tree-matrix">${matrixHtml}</div>
+            <div class="tree-canvas" id="tree-canvas-${ti}" style="${bgStyle}">
+              <svg class="tree-arrows" id="tree-arrows-${ti}"></svg>
+              <div class="tree-matrix">${matrixHtml}</div>
+            </div>
           </section>
         `;
       }).join('')}
     </div>
 
-    <div class="forge-footer" style="margin-top:24px">
+    <div class="forge-footer" style="margin-top:22px">
       <div style="font-size:12.5px;color:var(--text-secondary)">
-        ★ Gold-medal 1-point milestones sit at 11, <strong>16 (new in Forever)</strong>, 21, and 31 points. Left-click adds a rank; right-click or click <code style="font-family:var(--font-mono)">−</code> refunds.
+        ★ Gold-medal 1-point milestones sit at 11, <strong>16 (new in Forever)</strong>, 21, and 31 points. Prerequisite arrows glow gold when unlocked.
       </div>
       <button class="btn btn-primary" id="btn-submit-talents-bottom">
         Submit Talents &amp; Generate Gear Path →
       </button>
     </div>
+  `;
+}
+
+function drawTalentArrows() {
+  const ct = state.talents[state.classId];
+  if (!ct) return;
+  ct.trees.forEach((tree, ti) => {
+    const canvas = document.getElementById(`tree-canvas-${ti}`);
+    const svg = document.getElementById(`tree-arrows-${ti}`);
+    if (!canvas || !svg) return;
+    const cRect = canvas.getBoundingClientRect();
+    let paths = '';
+    for (const tal of tree.talents) {
+      if (!tal.pre) continue;
+      const [pr, pc] = tal.pre;
+      const fromEl = document.getElementById(`tal-node-${ti}-${pr}-${pc}`);
+      const toEl = document.getElementById(`tal-node-${ti}-${tal.r}-${tal.c}`);
+      if (!fromEl || !toEl) continue;
+      const f = fromEl.getBoundingClientRect();
+      const t = toEl.getBoundingClientRect();
+      const x1 = f.left - cRect.left + f.width / 2;
+      const y1 = f.top - cRect.top + f.height / 2;
+      const x2 = t.left - cRect.left + t.width / 2;
+      const y2 = t.top - cRect.top + t.height / 2;
+
+      const preTal = tree.talents.find((x) => x.r === pr && x.c === pc);
+      const unlocked = preTal && (state.talentAlloc[talentKey(ti, pr, pc)] || 0) >= preTal.max;
+      const stroke = unlocked ? '#f2cf78' : 'rgba(180, 185, 195, 0.35)';
+
+      if (Math.abs(x1 - x2) < 4) {
+        paths += `<line x1="${x1}" y1="${y1 + 24}" x2="${x2}" y2="${y2 - 26}" stroke="${stroke}" stroke-width="3" stroke-linecap="round" />`;
+      } else {
+        paths += `<path d="M ${x1} ${y1} L ${x2} ${y1} L ${x2} ${y2 - 26}" fill="none" stroke="${stroke}" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />`;
+      }
+      paths += `<polygon points="${x2 - 5},${y2 - 30} ${x2 + 5},${y2 - 30} ${x2},${y2 - 22}" fill="${stroke}" />`;
+    }
+    svg.innerHTML = paths;
+  });
+}
+
+function renderPaperdollSlot(slotKey, size = 44) {
+  const sl = GEAR_SLOTS.find((s) => s.key === slotKey);
+  const entry = state.equipped[slotKey];
+  const mhIs2H = state.equipped.MainHand?.item?.slot === 'Two-Hand';
+  const isLocked = slotKey === 'OffHand' && mhIs2H;
+  const it = !isLocked ? entry?.item : null;
+  const iconName = it?.ic || EMPTY_SLOT_ICONS[slotKey] || 'inv_misc_questionmark';
+  const activeCls = state.inspectedSlot === slotKey ? 'active-inspect' : '';
+
+  return `
+    <button
+      type="button"
+      class="paperdoll-slot-btn ${activeCls} ${!it ? 'empty' : ''}"
+      ${!isLocked && it ? `data-inspect-slot="${slotKey}" data-hover-item="${it.id}" data-hover-slot="${slotKey}"` : `title="${esc(sl.label)}${isLocked ? ' (Occupied by 2H)' : ' (Empty)'}"`}
+    >
+      ${renderWowIcon(iconName, {
+        size,
+        quality: it ? it.q : 0,
+        borderColor: !it ? '#3d424d' : '',
+        alt: it ? it.name : sl.label,
+        fallbackLabel: sl.label,
+      })}
+    </button>
   `;
 }
 
@@ -515,101 +680,162 @@ function renderStatSidebar(stats, tmods) {
 
   const hitPctBar = stats.hitCapTarget > 0 ? Math.min(100, Math.round((stats.hit / stats.hitCapTarget) * 100)) : 100;
   const expPctBar = stats.expCapTarget > 0 ? Math.min(100, Math.round((stats.exp / stats.expCapTarget) * 100)) : 0;
+  const resClass = cls.resource === 'Rage' ? 'rage' : cls.resource === 'Energy' ? 'energy' : 'mana';
+  const resVal = cls.resource === 'Mana' ? stats.mana.toLocaleString() : '100';
+
+  const leftSlots = ['Head', 'Neck', 'Shoulder', 'Back', 'Chest', 'Wrist'];
+  const rightSlots = ['Hands', 'Waist', 'Legs', 'Feet', 'Finger1', 'Finger2', 'Trinket1', 'Trinket2'];
 
   return `
     <aside class="stat-sidebar">
-      <div class="panel">
-        <div class="panel-title">
-          <span>Stat Overview</span>
-          <span style="font-family:var(--font-mono);font-size:11px;color:${race.faction === 'A' ? 'var(--alliance)' : 'var(--horde)'}">${race.factionName} · Lv ${state.level}</span>
+      <div class="wow-char-frame">
+        <div class="wow-char-header">
+          <div class="portrait-wrap">
+            ${renderWowIcon(CLASS_ICONS[state.classId], { size: 46, borderColor: cls.color, alt: cls.name, fallbackLabel: cls.name })}
+            <span class="portrait-lvl">${state.level}</span>
+          </div>
+          <div style="min-width:0;flex:1">
+            <div style="font-family:var(--font-display);font-weight:700;font-size:15px;color:${cls.color};line-height:1.2">
+              ${esc(spec.name)} ${esc(cls.name)}
+            </div>
+            <div style="font-size:11.5px;color:var(--text-secondary);display:flex;align-items:center;gap:6px;margin-top:2px">
+              ${renderWowIcon(FACTION_ICONS[race.faction], { size: 15, borderColor: race.faction === 'A' ? '#4c8bf5' : '#e05252', alt: race.factionName, fallbackLabel: race.faction })}
+              <span>${esc(race.name)} · ${race.factionName}</span>
+            </div>
+          </div>
+          ${renderWowIcon(SPEC_ICONS[`${state.classId}:${spec.id}`] || CLASS_ICONS[state.classId], { size: 32, borderColor: '#c99c3e', alt: spec.name, fallbackLabel: spec.name })}
         </div>
 
-        <div class="summary-kpis" style="margin-bottom:14px">
-          <div class="kpi-box">
-            <div class="kpi-val">${stats.avgIlvl}</div>
-            <div class="kpi-lbl">Avg Item Lvl</div>
+        <div class="wow-char-bars">
+          <div class="wow-bar">
+            <div class="wow-bar-fill hp"></div>
+            <div class="wow-bar-text"><span>Health</span><span>${stats.hp.toLocaleString()}</span></div>
           </div>
-          <div class="kpi-box">
-            <div class="kpi-val">${stats.avgConvenience}%</div>
-            <div class="kpi-lbl">Avg Ease</div>
-          </div>
-          <div class="kpi-box">
-            <div class="kpi-val">${state.gearPlan.eligibleCount.toLocaleString()}</div>
-            <div class="kpi-lbl">Pool Scanned</div>
+          <div class="wow-bar">
+            <div class="wow-bar-fill ${resClass}"></div>
+            <div class="wow-bar-text"><span>${cls.resource}</span><span>${resVal}</span></div>
           </div>
         </div>
 
-        <div class="cap-list" style="margin-bottom:14px">
-          ${stats.hitCapTarget > 0 ? `
-            <div>
-              <div class="cap-row-top">
-                <span>Unified Hit Chance</span>
-                <strong>${stats.hit}% / ${stats.hitCapTarget}% ${stats.hit >= stats.hitCapTarget ? '✓' : ''}</strong>
+        <div class="paperdoll-stage">
+          <div class="paperdoll-grid">
+            <div class="paperdoll-col">
+              ${leftSlots.map((k) => renderPaperdollSlot(k, 42)).join('')}
+            </div>
+
+            <div class="paperdoll-center">
+              <div class="summary-kpis">
+                <div class="kpi-box">
+                  <div class="kpi-val">${stats.avgIlvl}</div>
+                  <div class="kpi-lbl">Avg iLvl</div>
+                </div>
+                <div class="kpi-box">
+                  <div class="kpi-val">${stats.avgConvenience}%</div>
+                  <div class="kpi-lbl">Avg Ease</div>
+                </div>
+                <div class="kpi-box">
+                  <div class="kpi-val">${state.gearPlan.eligibleCount.toLocaleString()}</div>
+                  <div class="kpi-lbl">Pool</div>
+                </div>
               </div>
-              <div class="cap-bar"><div class="cap-fill ${stats.hit >= stats.hitCapTarget ? 'capped' : ''}" style="width:${hitPctBar}%"></div></div>
-              <div class="cap-sub">Gear ${stats.gearHit}% + Talents ${stats.talentHit}%${stats.racialHit ? ` + Racial ${stats.racialHit}%` : ''}</div>
-            </div>
-          ` : ''}
 
-          <div>
-            <div class="cap-row-top">
-              <span>Unified Crit Chance</span>
-              <strong>${stats.crit}%</strong>
-            </div>
-            <div class="cap-bar"><div class="cap-fill" style="width:${Math.min(100, Math.round(stats.crit * 2.5))}%"></div></div>
-            <div class="cap-sub">Gear ${stats.gearCrit}% + Talents ${stats.talentCrit}%${stats.racialCrit ? ` + Racial ${stats.racialCrit}%` : ''} + Base</div>
-          </div>
+              <div class="cap-list">
+                ${stats.hitCapTarget > 0 ? `
+                  <div>
+                    <div class="cap-row-top">
+                      <span>Unified Hit</span>
+                      <strong>${stats.hit}% / ${stats.hitCapTarget}% ${stats.hit >= stats.hitCapTarget ? '✓' : ''}</strong>
+                    </div>
+                    <div class="cap-bar"><div class="cap-fill ${stats.hit >= stats.hitCapTarget ? 'capped' : ''}" style="width:${hitPctBar}%"></div></div>
+                    <div class="cap-sub">Gear ${stats.gearHit}% + Tal ${stats.talentHit}%${stats.racialHit ? ` + Race ${stats.racialHit}%` : ''}</div>
+                  </div>
+                ` : ''}
 
-          ${stats.expCapTarget > 0 ? `
-            <div>
-              <div class="cap-row-top">
-                <span>Expertise (Dodge/Parry Red.)</span>
-                <strong>${stats.exp}% / ${stats.expCapTarget}% ${stats.exp >= stats.expCapTarget ? '✓' : ''}</strong>
+                <div>
+                  <div class="cap-row-top">
+                    <span>Unified Crit</span>
+                    <strong>${stats.crit}%</strong>
+                  </div>
+                  <div class="cap-bar"><div class="cap-fill" style="width:${Math.min(100, Math.round(stats.crit * 2.5))}%"></div></div>
+                  <div class="cap-sub">Gear ${stats.gearCrit}% + Tal ${stats.talentCrit}%${stats.racialCrit ? ` + Race ${stats.racialCrit}%` : ''} + Base</div>
+                </div>
+
+                ${stats.expCapTarget > 0 ? `
+                  <div>
+                    <div class="cap-row-top">
+                      <span>Expertise</span>
+                      <strong>${stats.exp}% / ${stats.expCapTarget}% ${stats.exp >= stats.expCapTarget ? '✓' : ''}</strong>
+                    </div>
+                    <div class="cap-bar"><div class="cap-fill ${stats.exp >= stats.expCapTarget ? 'capped' : ''}" style="width:${expPctBar}%"></div></div>
+                  </div>
+                ` : ''}
               </div>
-              <div class="cap-bar"><div class="cap-fill ${stats.exp >= stats.expCapTarget ? 'capped' : ''}" style="width:${expPctBar}%"></div></div>
+
+              <div style="text-align:center;font-size:10.5px;color:var(--text-muted)">
+                Hover any icon for WoW Tooltip · Click to swap
+              </div>
             </div>
-          ` : ''}
-        </div>
 
-        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--text-muted);margin:12px 0 6px">Core Attributes</div>
-        <div class="stat-grid">
-          <div class="stat-line"><span>Health</span><span>${stats.hp.toLocaleString()}</span></div>
-          <div class="stat-line"><span>${cls.resource === 'Mana' ? 'Mana' : cls.resource}</span><span>${cls.resource === 'Mana' ? stats.mana.toLocaleString() : '100'}</span></div>
-          <div class="stat-line"><span>Strength</span><span>${stats.str}${stats.gearStr ? `<span class="stat-sub-gear">+${stats.gearStr}</span>` : ''}</span></div>
-          <div class="stat-line"><span>Agility</span><span>${stats.agi}${stats.gearAgi ? `<span class="stat-sub-gear">+${stats.gearAgi}</span>` : ''}</span></div>
-          <div class="stat-line"><span>Stamina</span><span>${stats.sta}${stats.gearSta ? `<span class="stat-sub-gear">+${stats.gearSta}</span>` : ''}</span></div>
-          <div class="stat-line"><span>Intellect</span><span>${stats.int}${stats.gearInt ? `<span class="stat-sub-gear">+${stats.gearInt}</span>` : ''}</span></div>
-          <div class="stat-line"><span>Spirit</span><span>${stats.spi}${stats.gearSpi ? `<span class="stat-sub-gear">+${stats.gearSpi}</span>` : ''}</span></div>
-          <div class="stat-line"><span>Armor</span><span>${stats.armor.toLocaleString()}</span></div>
-        </div>
-
-        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--text-muted);margin:14px 0 6px">Combat &amp; Spell Totals</div>
-        <div class="stat-grid">
-          ${(spec.roleKey === 'melee' || spec.roleKey === 'tank') ? `<div class="stat-line"><span>Melee AP</span><span>${stats.meleeAp}</span></div>` : ''}
-          ${spec.roleKey === 'ranged' ? `<div class="stat-line"><span>Ranged AP</span><span>${stats.rangedAp}</span></div>` : ''}
-          ${(spec.roleKey === 'caster' || spec.roleKey === 'healer' || stats.spellPower > 0) ? `<div class="stat-line"><span>Spell Power</span><span>+${stats.spellPower}</span></div>` : ''}
-          ${(spec.roleKey === 'healer' || stats.healingPower > stats.spellPower) ? `<div class="stat-line"><span>Healing</span><span>+${stats.healingPower}</span></div>` : ''}
-          ${stats.mhDps > 0 ? `<div class="stat-line"><span>MH DPS</span><span>${stats.mhDps}</span></div>` : ''}
-          ${stats.ohDps > 0 ? `<div class="stat-line"><span>OH DPS</span><span>${stats.ohDps}</span></div>` : ''}
-          ${stats.rDps > 0 ? `<div class="stat-line"><span>Ranged DPS</span><span>${stats.rDps}</span></div>` : ''}
-          ${stats.haste > 0 ? `<div class="stat-line"><span>Haste</span><span>${stats.haste}%</span></div>` : ''}
-          ${(spec.roleKey === 'healer' || spec.roleKey === 'caster' || stats.mp5 > 0) ? `<div class="stat-line"><span>MP5</span><span>${stats.mp5}</span></div>` : ''}
-          ${spec.roleKey === 'tank' ? `
-            <div class="stat-line"><span>Defense</span><span>${stats.defense}</span></div>
-            <div class="stat-line"><span>Dodge</span><span>${stats.dodge}%</span></div>
-            <div class="stat-line"><span>Parry</span><span>${stats.parry}%</span></div>
-            <div class="stat-line"><span>Block</span><span>${stats.block}%</span></div>
-          ` : ''}
-        </div>
-
-        ${tmods.synergies.length ? `
-          <div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--border-muted)">
-            <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--gold);margin-bottom:6px">Applied Talent Effects</div>
-            <div style="display:flex;flex-wrap:wrap;gap:5px">
-              ${tmods.synergies.map((s) => `<span class="stat-pill" style="color:var(--gold-bright)">${esc(s)}</span>`).join('')}
+            <div class="paperdoll-col">
+              ${rightSlots.map((k) => renderPaperdollSlot(k, 42)).join('')}
             </div>
           </div>
-        ` : ''}
+
+          <div class="paperdoll-weapons">
+            <div class="paperdoll-wep-wrap">
+              ${renderPaperdollSlot('MainHand', 46)}
+              <span class="paperdoll-wep-lbl">Main Hand</span>
+            </div>
+            <div class="paperdoll-wep-wrap">
+              ${renderPaperdollSlot('OffHand', 46)}
+              <span class="paperdoll-wep-lbl">Off Hand</span>
+            </div>
+            <div class="paperdoll-wep-wrap">
+              ${renderPaperdollSlot('Ranged', 46)}
+              <span class="paperdoll-wep-lbl">${cls.relicType || (cls.rangedType === 'wand' ? 'Wand' : 'Ranged')}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="wow-char-stats-body">
+          <div style="font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--gold);margin-bottom:5px">Base Attributes</div>
+          <div class="stat-grid">
+            <div class="stat-line"><span>Strength</span><span>${stats.str}${stats.gearStr ? `<span class="stat-sub-gear">+${stats.gearStr}</span>` : ''}</span></div>
+            <div class="stat-line"><span>Agility</span><span>${stats.agi}${stats.gearAgi ? `<span class="stat-sub-gear">+${stats.gearAgi}</span>` : ''}</span></div>
+            <div class="stat-line"><span>Stamina</span><span>${stats.sta}${stats.gearSta ? `<span class="stat-sub-gear">+${stats.gearSta}</span>` : ''}</span></div>
+            <div class="stat-line"><span>Intellect</span><span>${stats.int}${stats.gearInt ? `<span class="stat-sub-gear">+${stats.gearInt}</span>` : ''}</span></div>
+            <div class="stat-line"><span>Spirit</span><span>${stats.spi}${stats.gearSpi ? `<span class="stat-sub-gear">+${stats.gearSpi}</span>` : ''}</span></div>
+            <div class="stat-line"><span>Armor</span><span>${stats.armor.toLocaleString()}</span></div>
+          </div>
+
+          <div style="font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--gold);margin:11px 0 5px">Combat &amp; Spell</div>
+          <div class="stat-grid">
+            ${(spec.roleKey === 'melee' || spec.roleKey === 'tank') ? `<div class="stat-line"><span>Melee AP</span><span>${stats.meleeAp}</span></div>` : ''}
+            ${spec.roleKey === 'ranged' ? `<div class="stat-line"><span>Ranged AP</span><span>${stats.rangedAp}</span></div>` : ''}
+            ${(spec.roleKey === 'caster' || spec.roleKey === 'healer' || stats.spellPower > 0) ? `<div class="stat-line"><span>Spell Power</span><span>+${stats.spellPower}</span></div>` : ''}
+            ${(spec.roleKey === 'healer' || stats.healingPower > stats.spellPower) ? `<div class="stat-line"><span>Healing</span><span>+${stats.healingPower}</span></div>` : ''}
+            ${stats.mhDps > 0 ? `<div class="stat-line"><span>MH DPS</span><span>${stats.mhDps}</span></div>` : ''}
+            ${stats.ohDps > 0 ? `<div class="stat-line"><span>OH DPS</span><span>${stats.ohDps}</span></div>` : ''}
+            ${stats.rDps > 0 ? `<div class="stat-line"><span>Ranged DPS</span><span>${stats.rDps}</span></div>` : ''}
+            ${stats.haste > 0 ? `<div class="stat-line"><span>Haste</span><span>${stats.haste}%</span></div>` : ''}
+            ${(spec.roleKey === 'healer' || spec.roleKey === 'caster' || stats.mp5 > 0) ? `<div class="stat-line"><span>MP5</span><span>${stats.mp5}</span></div>` : ''}
+            ${spec.roleKey === 'tank' ? `
+              <div class="stat-line"><span>Defense</span><span>${stats.defense}</span></div>
+              <div class="stat-line"><span>Dodge</span><span>${stats.dodge}%</span></div>
+              <div class="stat-line"><span>Parry</span><span>${stats.parry}%</span></div>
+              <div class="stat-line"><span>Block</span><span>${stats.block}%</span></div>
+            ` : ''}
+          </div>
+
+          ${tmods.synergies.length ? `
+            <div style="margin-top:11px;padding-top:9px;border-top:1px solid var(--border-muted)">
+              <div style="font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--gold);margin-bottom:5px">Active Talent Effects</div>
+              <div style="display:flex;flex-wrap:wrap;gap:4px">
+                ${tmods.synergies.map((s) => `<span class="stat-pill" style="color:var(--wow-yellow)">${esc(s)}</span>`).join('')}
+              </div>
+            </div>
+          ` : ''}
+        </div>
       </div>
     </aside>
   `;
@@ -636,8 +862,10 @@ function renderSlotCards() {
                     <span class="slot-label">${sl.label}</span>
                     <span class="role-tag">Occupied by 2H</span>
                   </div>
-                  <div style="font-size:13px;color:var(--text-secondary)">Main Hand is equipped with a Two-Handed weapon.</div>
-                  <div style="font-size:11.5px;color:var(--text-muted)">Swap Main Hand to a One-Hander to unlock Off Hand / Shield options.</div>
+                  <div class="item-header-row">
+                    ${renderWowIcon(EMPTY_SLOT_ICONS.OffHand, { size: 40, borderColor: '#3d424d', alt: 'Off Hand', fallbackLabel: 'OH' })}
+                    <div style="font-size:12.5px;color:var(--text-secondary)">Main Hand is equipped with a Two-Handed weapon.</div>
+                  </div>
                 </div>
               `;
             }
@@ -649,7 +877,7 @@ function renderSlotCards() {
                     <span class="slot-label">${sl.label}</span>
                     <span class="role-tag">No eligible item</span>
                   </div>
-                  <div style="font-size:12.5px;color:var(--text-muted)">No equippable item available at Level ${state.level} with current content filters.</div>
+                  <div style="font-size:12.5px;color:var(--text-muted)">No equippable item available at Level ${state.level} with current filters.</div>
                 </div>
               `;
             }
@@ -661,17 +889,22 @@ function renderSlotCards() {
             const altCount = Math.max(0, (sp?.options?.length || 1) - 1);
 
             return `
-              <button class="slot-card ${state.inspectedSlot === sl.key ? 'active-inspect' : ''}" data-inspect-slot="${sl.key}">
+              <button class="slot-card ${state.inspectedSlot === sl.key ? 'active-inspect' : ''}" data-inspect-slot="${sl.key}" data-hover-item="${it.id}" data-hover-slot="${sl.key}">
                 <div class="slot-card-top">
                   <span class="slot-label">${sl.label}</span>
                   <span class="conv-badge ${conv.cls}" title="${conv.label}">Ease ${entry.source.effConv}% · ${conv.short}</span>
                 </div>
-                <div class="item-name" style="color:${qm.color}">${esc(it.name)}</div>
-                <div class="item-meta-line">
-                  <span>iLvl ${it.ilvl}</span>
-                  <span>${it.req ? `Req ${it.req}` : 'No Req Lvl'}</span>
-                  <span>${esc(it.sub)}</span>
-                  <span>${it.bop ? 'BoP' : 'BoE / Tradeable'}</span>
+                <div class="item-header-row">
+                  ${renderWowIcon(it.ic, { size: 42, quality: it.q, alt: it.name, fallbackLabel: sl.label })}
+                  <div class="item-header-text">
+                    <div class="item-name" style="color:${qm.color}">${esc(it.name)}</div>
+                    <div class="item-meta-line">
+                      <span>iLvl ${it.ilvl}</span>
+                      <span>${it.req ? `Req ${it.req}` : 'No Req'}</span>
+                      <span>${esc(it.sub)}</span>
+                      <span>${it.bop ? 'BoP' : 'BoE'}</span>
+                    </div>
+                  </div>
                 </div>
                 <div class="item-stats-pills">
                   ${pills.map((p) => `<span class="stat-pill">${esc(p)}</span>`).join('')}
@@ -698,7 +931,7 @@ function renderRoadmapView() {
   return `
     <div class="panel" style="margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
       <div>
-        <div class="panel-title" style="margin-bottom:4px">Personal Gear Acquisition Roadmap</div>
+        <div class="panel-title" style="margin-bottom:4px;border:none;padding:0">Personal Gear Acquisition Roadmap</div>
         <div style="font-size:12.5px;color:var(--text-secondary)">Ordered from easiest guaranteed quests &amp; vendors up through dungeons, Undermine Reals, and Phase 1 raids. Check items off as you acquire them.</div>
       </div>
       <div class="points-pill">${ownedCount} / ${totalCount} Acquired</div>
@@ -715,12 +948,15 @@ function renderRoadmapView() {
           const conv = getConvenienceMeta(r.source.effConv);
           const isOwned = state.ownedItems.has(r.item.id);
           return `
-            <div class="roadmap-row ${isOwned ? 'owned' : ''}">
+            <div class="roadmap-row ${isOwned ? 'owned' : ''}" data-hover-item="${r.item.id}" data-hover-slot="${r.slotKey}">
               <input type="checkbox" ${isOwned ? 'checked' : ''} data-toggle-owned="${r.item.id}" aria-label="Mark ${esc(r.item.name)} acquired" />
               <span class="slot-label">${esc(r.slotLabel)}</span>
-              <div>
-                <a href="https://www.wowhead.com/forever/item=${r.item.id}" target="_blank" rel="noopener" style="color:${qm.color};font-weight:700">${esc(r.item.name)}</a>
-                <div style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono)">iLvl ${r.item.ilvl} · ${esc(r.item.sub)}</div>
+              <div style="display:flex;align-items:center;gap:9px;min-width:0">
+                ${renderWowIcon(r.item.ic, { size: 32, quality: r.item.q, alt: r.item.name, fallbackLabel: r.slotLabel })}
+                <div style="min-width:0">
+                  <a href="https://www.wowhead.com/forever/item=${r.item.id}" target="_blank" rel="noopener" style="color:${qm.color};font-weight:700">${esc(r.item.name)}</a>
+                  <div style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono)">iLvl ${r.item.ilvl} · ${esc(r.item.sub)}</div>
+                </div>
               </div>
               <div style="color:var(--text-secondary);font-size:12px">${esc(formatSourceLine(r.source))}</div>
               <div style="text-align:right">
@@ -760,7 +996,7 @@ function renderSlotDrawer() {
         <div class="drawer-head">
           <div>
             <h2>${esc(sl.label)} — Alternates &amp; Paths</h2>
-            <div style="font-size:12px;color:var(--text-secondary)">Compare raw stat power against acquisition convenience. Click Equip to swap &amp; recalculate your stat overview live.</div>
+            <div style="font-size:12px;color:var(--text-secondary)">Compare stat power against acquisition convenience. Click Equip to update your Character Sheet live.</div>
           </div>
           <button class="btn btn-secondary btn-sm" id="btn-close-drawer">Close ✕</button>
         </div>
@@ -774,26 +1010,29 @@ function renderSlotDrawer() {
             const diffs = computeStatDiff(it, currentEntry?.item);
 
             return `
-              <div class="alt-card ${isEquipped ? 'is-equipped' : ''}">
+              <div class="alt-card ${isEquipped ? 'is-equipped' : ''}" data-hover-item="${it.id}" data-hover-slot="${sl.key}">
                 <div class="alt-top">
-                  <div>
-                    <div class="alt-badges">
-                      ${isEquipped ? '<span class="alt-tag tag-equipped">Currently Selected</span>' : ''}
-                      ${(opt.badges || []).map((b) => `<span class="alt-tag">${esc(b)}</span>`).join('')}
-                    </div>
-                    <div class="item-name" style="color:${qm.color};font-size:15px">${esc(it.name)}</div>
-                    <div class="item-meta-line" style="margin-top:2px">
-                      <span>iLvl ${it.ilvl}</span>
-                      <span>${it.req ? `Req Lv ${it.req}` : 'No Req Lvl'}</span>
-                      <span>${esc(it.sub)}</span>
-                      <span>${it.bop ? 'Binds on Pickup' : 'Binds on Equip (AH Tradeable)'}</span>
+                  <div style="display:flex;align-items:flex-start;gap:11px;min-width:0;flex:1">
+                    ${renderWowIcon(it.ic, { size: 44, quality: it.q, alt: it.name, fallbackLabel: sl.label })}
+                    <div style="min-width:0;flex:1">
+                      <div class="alt-badges">
+                        ${isEquipped ? '<span class="alt-tag tag-equipped">Equipped</span>' : ''}
+                        ${(opt.badges || []).map((b) => `<span class="alt-tag">${esc(b)}</span>`).join('')}
+                      </div>
+                      <div class="item-name" style="color:${qm.color};font-size:15px">${esc(it.name)}</div>
+                      <div class="item-meta-line">
+                        <span>iLvl ${it.ilvl}</span>
+                        <span>${it.req ? `Req Lv ${it.req}` : 'No Req Lvl'}</span>
+                        <span>${esc(it.sub)}</span>
+                        <span>${it.bop ? 'Binds on Pickup' : 'Binds on Equip (AH)'}</span>
+                      </div>
                     </div>
                   </div>
                   <span class="conv-badge ${conv.cls}">Ease ${opt.source.effConv}%</span>
                 </div>
 
                 <div class="alt-metrics">
-                  <span style="color:var(--gold-bright)"><strong>${opt.pctOfBis}%</strong> of Slot BiS</span>
+                  <span style="color:var(--wow-yellow)"><strong>${opt.pctOfBis}%</strong> of Slot BiS</span>
                   <span style="color:var(--text-muted)">·</span>
                   <span style="color:var(--text-secondary)">${conv.label}</span>
                 </div>
@@ -824,7 +1063,7 @@ function renderSlotDrawer() {
                     : `<span style="font-size:11.5px;color:var(--text-muted)">WoW: Forever Phase 1 Raid Drop</span>`
                   }
                   ${isEquipped
-                    ? `<span style="font-size:12px;color:var(--conv-easy);font-weight:600">✓ Equipped in Plan</span>`
+                    ? `<span style="font-size:12px;color:var(--wow-green);font-weight:600">✓ Equipped in Plan</span>`
                     : `<button class="btn btn-primary btn-sm" data-equip-slot="${sl.key}" data-equip-id="${it.id}">Equip This Option</button>`
                   }
                 </div>
@@ -837,11 +1076,7 @@ function renderSlotDrawer() {
   `;
 }
 
-function renderStep3Foundry() {
-  if (!state.gearPlan) runGearGeneration(false);
-  const cls = CLASSES[state.classId];
-  const spec = getSpec(state.classId, state.specId);
-  const race = RACES[state.raceId];
+function renderFoundryLiveContent() {
   const ct = state.talents[state.classId];
   const tmods = analyzeTalentModifiers(state.classId, state.specId, ct?.trees, state.talentAlloc);
   const stats = computeStatOverview(state.equipped, {
@@ -852,10 +1087,27 @@ function renderStep3Foundry() {
   }, tmods);
 
   return `
+    <div class="foundry-layout">
+      ${renderStatSidebar(stats, tmods)}
+      <main>
+        ${state.foundryTab === 'slots' ? renderSlotCards() : state.foundryTab === 'roadmap' ? renderRoadmapView() : renderSystemsGuideView()}
+      </main>
+    </div>
+    ${renderSlotDrawer()}
+  `;
+}
+
+function renderStep3Foundry() {
+  if (!state.gearPlan) runGearGeneration(false);
+  const cls = CLASSES[state.classId];
+  const spec = getSpec(state.classId, state.specId);
+  const race = RACES[state.raceId];
+
+  return `
     <div class="page-head">
       <div>
-        <h1>Gear Path — Lv ${state.level} ${esc(race.name)} <span style="color:${cls.color}">${esc(spec.name)} ${esc(cls.name)}</span></h1>
-        <p>Evaluated <strong>${state.gearPlan.eligibleCount.toLocaleString()}</strong> strictly equippable, ${race.factionName}-accessible items obtainable at Level ${state.level}. Click any slot to inspect easier, solo-friendly, crafted, or BiS alternates with live stat diffs.</p>
+        <h1>Character &amp; Gear Path — Lv ${state.level} ${esc(race.name)} <span style="color:${cls.color}">${esc(spec.name)} ${esc(cls.name)}</span></h1>
+        <p>Evaluated <strong>${state.gearPlan.eligibleCount.toLocaleString()}</strong> equippable, ${race.factionName}-accessible items obtainable at Level ${state.level}. Drag the Priority slider smoothly to shift between Pure BiS and Solo-Friendly gear in real time.</p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn btn-secondary btn-sm" data-nav-step="2">← Edit Talents</button>
@@ -867,8 +1119,8 @@ function renderStep3Foundry() {
       <div class="control-group">
         <div class="bias-wrap">
           <label for="bias-slider">Priority:</label>
-          <input id="bias-slider" class="range-input" type="range" min="0" max="1" step="0.05" value="${state.convenienceBias}" />
-          <span class="bias-tag">${getBiasLabel(state.convenienceBias)}</span>
+          <input id="bias-slider" class="range-input" type="range" min="0" max="1" step="0.02" value="${state.convenienceBias}" />
+          <span class="bias-tag" id="bias-tag-readout">${getBiasLabel(state.convenienceBias)}</span>
         </div>
 
         <label class="toggle-check">
@@ -894,14 +1146,9 @@ function renderStep3Foundry() {
       </div>
     </div>
 
-    <div class="foundry-layout">
-      ${renderStatSidebar(stats, tmods)}
-      <main>
-        ${state.foundryTab === 'slots' ? renderSlotCards() : state.foundryTab === 'roadmap' ? renderRoadmapView() : renderSystemsGuideView()}
-      </main>
+    <div id="foundry-live-region">
+      ${renderFoundryLiveContent()}
     </div>
-
-    ${renderSlotDrawer()}
   `;
 }
 
@@ -920,6 +1167,88 @@ function render() {
     </div>
   `;
   bindEvents();
+  if (state.step === 2) {
+    requestAnimationFrame(drawTalentArrows);
+  }
+}
+
+function bindFoundryLiveEvents() {
+  const region = document.getElementById('foundry-live-region');
+  if (!region) return;
+
+  region.querySelectorAll('[data-inspect-slot]').forEach((card) => {
+    card.addEventListener('click', () => {
+      state.inspectedSlot = card.dataset.inspectSlot;
+      region.innerHTML = renderFoundryLiveContent();
+      bindFoundryLiveEvents();
+    });
+  });
+
+  // Authentic WoW Item GameTooltip hover across Paperdoll, Slot Cards, Alternates, & Roadmap
+  region.querySelectorAll('[data-hover-item]').forEach((el) => {
+    const id = Number(el.dataset.hoverItem);
+    const slotKey = el.dataset.hoverSlot;
+    const item = itemById.get(id);
+    if (!item) return;
+
+    el.addEventListener('mouseenter', (ev) => {
+      const spOpt = state.gearPlan?.slotPlans?.[slotKey]?.options?.find((o) => o.item.id === id);
+      const src = spOpt?.source || state.equipped?.[slotKey]?.source || item.src?.[0];
+      showItemTooltip(ev, item, src);
+    });
+    el.addEventListener('mousemove', positionTooltip);
+    el.addEventListener('mouseleave', hideTooltip);
+  });
+
+  const backdrop = document.getElementById('drawer-backdrop');
+  if (backdrop) {
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) {
+        state.inspectedSlot = null;
+        hideTooltip();
+        region.innerHTML = renderFoundryLiveContent();
+        bindFoundryLiveEvents();
+      }
+    });
+  }
+
+  const closeBtn = document.getElementById('btn-close-drawer');
+  if (closeBtn) {
+    closeBtn.addEventListener('click', () => {
+      state.inspectedSlot = null;
+      hideTooltip();
+      region.innerHTML = renderFoundryLiveContent();
+      bindFoundryLiveEvents();
+    });
+  }
+
+  region.querySelectorAll('[data-equip-slot]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const slotKey = btn.dataset.equipSlot;
+      const itemId = Number(btn.dataset.equipId);
+      const opt = state.gearPlan?.slotPlans?.[slotKey]?.options?.find((o) => o.item.id === itemId);
+      if (opt) {
+        state.equipped[slotKey] = opt;
+        if (slotKey === 'MainHand' && opt.item.slot !== 'Two-Hand' && !state.equipped.OffHand) {
+          state.equipped.OffHand = state.gearPlan?.slotPlans?.OffHand?.options?.[0] || null;
+        }
+        hideTooltip();
+        region.innerHTML = renderFoundryLiveContent();
+        bindFoundryLiveEvents();
+      }
+    });
+  });
+
+  region.querySelectorAll('[data-toggle-owned]').forEach((chk) => {
+    chk.addEventListener('change', (e) => {
+      const id = Number(chk.dataset.toggleOwned);
+      if (e.target.checked) state.ownedItems.add(id);
+      else state.ownedItems.delete(id);
+      region.innerHTML = renderFoundryLiveContent();
+      bindFoundryLiveEvents();
+    });
+  });
 }
 
 function bindEvents() {
@@ -969,22 +1298,47 @@ function bindEvents() {
     });
   });
 
+  // Smooth continuous dragging for Level Slider (updates DOM in-place without destroying the slider!)
   const lvlSlider = document.getElementById('level-slider');
   if (lvlSlider) {
-    lvlSlider.addEventListener('input', (e) => {
-      state.level = Number(e.target.value);
+    const syncLevelDomInPlace = (val) => {
+      state.level = val;
       resetTalentsToRecommended();
       state.gearPlan = null;
-      render();
+      const big = document.getElementById('level-big-readout');
+      if (big) big.textContent = `Lv ${val}`;
+      const pillLvl = document.getElementById('topbar-char-lvl');
+      if (pillLvl) pillLvl.textContent = `Lv ${val}`;
+      const unlocks = document.getElementById('level-unlocks-readout');
+      if (unlocks) unlocks.textContent = getLevelUnlockSummary(state.classId, val);
+      const cta = document.getElementById('btn-to-talents');
+      if (cta) cta.textContent = `Configure Talents (${getMaxTalentPoints(val)} pts) →`;
+      document.querySelectorAll('[data-pick-level]').forEach((chip) => {
+        chip.classList.toggle('active', Number(chip.dataset.pickLevel) === val);
+      });
+    };
+
+    lvlSlider.addEventListener('input', (e) => {
+      syncLevelDomInPlace(Number(e.target.value));
+    });
+    lvlSlider.addEventListener('change', (e) => {
+      syncLevelDomInPlace(Number(e.target.value));
     });
   }
 
   document.querySelectorAll('[data-pick-level]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.level = Number(btn.dataset.pickLevel);
+      const val = Number(btn.dataset.pickLevel);
+      state.level = val;
       resetTalentsToRecommended();
       state.gearPlan = null;
-      render();
+      const slider = document.getElementById('level-slider');
+      if (slider) {
+        slider.value = String(val);
+        slider.dispatchEvent(new Event('input'));
+      } else {
+        render();
+      }
     });
   });
 
@@ -1069,82 +1423,68 @@ function bindEvents() {
 
   // Step 3 Gear Foundry controls
   if (state.step === 3) {
+    // Smooth continuous dragging for Priority Slider (only updates #foundry-live-region, NEVER destroys slider!)
     const biasSlider = document.getElementById('bias-slider');
     if (biasSlider) {
-      biasSlider.addEventListener('input', (e) => {
-        state.convenienceBias = Number(e.target.value);
-        runGearGeneration(false);
-        render();
-      });
+      let rafId = null;
+      const updateBiasLive = (val) => {
+        state.convenienceBias = val;
+        const tag = document.getElementById('bias-tag-readout');
+        if (tag) tag.textContent = getBiasLabel(val);
+        if (rafId) cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          runGearGeneration(false);
+          const region = document.getElementById('foundry-live-region');
+          if (region) {
+            region.innerHTML = renderFoundryLiveContent();
+            bindFoundryLiveEvents();
+          }
+        });
+      };
+      biasSlider.addEventListener('input', (e) => updateBiasLive(Number(e.target.value)));
+      biasSlider.addEventListener('change', (e) => updateBiasLive(Number(e.target.value)));
     }
 
+    const refreshFoundryRegion = () => {
+      runGearGeneration(false);
+      const region = document.getElementById('foundry-live-region');
+      if (region) {
+        region.innerHTML = renderFoundryLiveContent();
+        bindFoundryLiveEvents();
+      }
+    };
+
     const chkD = document.getElementById('chk-dungeons');
-    if (chkD) chkD.addEventListener('change', (e) => { state.includeDungeons = e.target.checked; runGearGeneration(false); render(); });
+    if (chkD) chkD.addEventListener('change', (e) => { state.includeDungeons = e.target.checked; refreshFoundryRegion(); });
 
     const chkR = document.getElementById('chk-raids');
-    if (chkR) chkR.addEventListener('change', (e) => { state.includeRaids = e.target.checked; runGearGeneration(false); render(); });
+    if (chkR) chkR.addEventListener('change', (e) => { state.includeRaids = e.target.checked; refreshFoundryRegion(); });
 
     const chkP = document.getElementById('chk-pvp');
-    if (chkP) chkP.addEventListener('change', (e) => { state.includePvp = e.target.checked; runGearGeneration(false); render(); });
+    if (chkP) chkP.addEventListener('change', (e) => { state.includePvp = e.target.checked; refreshFoundryRegion(); });
 
     document.querySelectorAll('[data-foundry-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.foundryTab = btn.dataset.foundryTab;
-        render();
-      });
-    });
-
-    document.querySelectorAll('[data-inspect-slot]').forEach((card) => {
-      card.addEventListener('click', () => {
-        state.inspectedSlot = card.dataset.inspectSlot;
-        render();
-      });
-    });
-
-    const backdrop = document.getElementById('drawer-backdrop');
-    if (backdrop) {
-      backdrop.addEventListener('click', (ev) => {
-        if (ev.target === backdrop) {
-          state.inspectedSlot = null;
-          render();
-        }
-      });
-    }
-
-    const closeBtn = document.getElementById('btn-close-drawer');
-    if (closeBtn) {
-      closeBtn.addEventListener('click', () => {
-        state.inspectedSlot = null;
-        render();
-      });
-    }
-
-    document.querySelectorAll('[data-equip-slot]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const slotKey = btn.dataset.equipSlot;
-        const itemId = Number(btn.dataset.equipId);
-        const opt = state.gearPlan?.slotPlans?.[slotKey]?.options?.find((o) => o.item.id === itemId);
-        if (opt) {
-          state.equipped[slotKey] = opt;
-          // If user swapped MainHand from 2H to 1H and OffHand was empty, populate OffHand automatically
-          if (slotKey === 'MainHand' && opt.item.slot !== 'Two-Hand' && !state.equipped.OffHand) {
-            state.equipped.OffHand = state.gearPlan?.slotPlans?.OffHand?.options?.[0] || null;
-          }
-          render();
+        document.querySelectorAll('[data-foundry-tab]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.foundryTab === state.foundryTab);
+        });
+        const region = document.getElementById('foundry-live-region');
+        if (region) {
+          region.innerHTML = renderFoundryLiveContent();
+          bindFoundryLiveEvents();
         }
       });
     });
 
-    document.querySelectorAll('[data-toggle-owned]').forEach((chk) => {
-      chk.addEventListener('change', (e) => {
-        const id = Number(chk.dataset.toggleOwned);
-        if (e.target.checked) state.ownedItems.add(id);
-        else state.ownedItems.delete(id);
-        render();
-      });
-    });
+    bindFoundryLiveEvents();
   }
 }
+
+window.addEventListener('resize', () => {
+  if (state.step === 2) drawTalentArrows();
+});
 
 // ============================================================================
 // Bootstrap
@@ -1157,6 +1497,8 @@ async function boot() {
     ]);
     state.items = await itemsRes.json();
     state.talents = await talentsRes.json();
+    itemById.clear();
+    for (const it of state.items) itemById.set(it.id, it);
     state.loaded = true;
     resetTalentsToRecommended();
     render();

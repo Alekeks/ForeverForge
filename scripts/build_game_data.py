@@ -515,10 +515,70 @@ def classify_convenience(src, item_bop, item_quality, rep_rank=None):
     return 50
 
 
+FALLBACK_SLOT_ICONS = {
+    ("Weapon", "One-Handed Sword"): "inv_sword_04",
+    ("Weapon", "Two-Handed Sword"): "inv_sword_39",
+    ("Weapon", "One-Handed Axe"): "inv_axe_04",
+    ("Weapon", "Two-Handed Axe"): "inv_axe_09",
+    ("Weapon", "One-Handed Mace"): "inv_mace_01",
+    ("Weapon", "Two-Handed Mace"): "inv_hammer_09",
+    ("Weapon", "Dagger"): "inv_weapon_shortblade_05",
+    ("Weapon", "Fist Weapon"): "inv_weapon_hand_01",
+    ("Weapon", "Polearm"): "inv_spear_06",
+    ("Weapon", "Staff"): "inv_staff_30",
+    ("Weapon", "Bow"): "inv_weapon_bow_07",
+    ("Weapon", "Gun"): "inv_weapon_rifle_05",
+    ("Weapon", "Crossbow"): "inv_weapon_crossbow_02",
+    ("Weapon", "Thrown"): "inv_throwingknife_02",
+    ("Weapon", "Wand"): "inv_wand_07",
+    ("Armor", "Shield"): "inv_shield_06",
+    ("Armor", "Libram"): "inv_relics_libramofhope",
+    ("Armor", "Totem"): "inv_relics_totemofrage",
+    ("Armor", "Idol"): "inv_relics_idolofrejuvenation",
+}
+
+FALLBACK_ARMOR_SLOT_ICONS = {
+    "Head": {"Plate": "inv_helmet_03", "Mail": "inv_helmet_13", "Leather": "inv_helmet_41", "Cloth": "inv_helmet_29"},
+    "Shoulder": {"Plate": "inv_shoulder_23", "Mail": "inv_shoulder_16", "Leather": "inv_shoulder_14", "Cloth": "inv_shoulder_02"},
+    "Chest": {"Plate": "inv_chest_plate06", "Mail": "inv_chest_chain_07", "Leather": "inv_chest_leather_08", "Cloth": "inv_chest_cloth_18"},
+    "Wrist": {"Plate": "inv_bracer_17", "Mail": "inv_bracer_06", "Leather": "inv_bracer_07", "Cloth": "inv_bracer_13"},
+    "Hands": {"Plate": "inv_gauntlets_29", "Mail": "inv_gauntlets_11", "Leather": "inv_gauntlets_15", "Cloth": "inv_gauntlets_17"},
+    "Waist": {"Plate": "inv_belt_12", "Mail": "inv_belt_14", "Leather": "inv_belt_23", "Cloth": "inv_belt_03"},
+    "Legs": {"Plate": "inv_pants_04", "Mail": "inv_pants_03", "Leather": "inv_pants_06", "Cloth": "inv_pants_08"},
+    "Feet": {"Plate": "inv_boots_plate_05", "Mail": "inv_boots_chain_07", "Leather": "inv_boots_05", "Cloth": "inv_boots_09"},
+    "Back": {"default": "inv_misc_cape_18"},
+    "Neck": {"default": "inv_jewelry_necklace_09"},
+    "Finger": {"default": "inv_jewelry_ring_22"},
+    "Trinket": {"default": "inv_jewelry_talisman_07"},
+    "Held In Off-hand": {"default": "inv_misc_book_09"},
+}
+
+
+def load_item_icon_map():
+    imap = {}
+    for fn in ("classic_db.json", "forever_leftover_db.json", "forever_db.json"):
+        fp = os.path.join(SCRATCH, fn)
+        if not os.path.exists(fp):
+            continue
+        data = json.load(open(fp))
+        for it in data.get("items", []):
+            if it.get("id") and it.get("icon"):
+                imap[it["id"]] = it["icon"].lower()
+    return imap
+
+
+def fallback_item_icon(cls, sub, slot):
+    if (cls, sub) in FALLBACK_SLOT_ICONS:
+        return FALLBACK_SLOT_ICONS[(cls, sub)]
+    slot_map = FALLBACK_ARMOR_SLOT_ICONS.get(slot, {})
+    return slot_map.get(sub) or slot_map.get("default") or "inv_misc_questionmark"
+
+
 def build_items():
     items_raw = json.load(open(f"{SCRATCH}/items.json"))
     sources_raw = json.load(open(f"{SCRATCH}/item_sources.json"))
     quests_raw = json.load(open(f"{SCRATCH}/quests.json"))
+    icon_map = load_item_icon_map()
 
     q_by_id = {q["id"]: q for q in quests_raw}
     src_by_item = defaultdict(list)
@@ -765,6 +825,7 @@ def build_items():
         rec = {
             "id": iid,
             "name": name,
+            "ic": icon_map.get(iid) or fallback_item_icon(icls, sub, slot),
             "q": q,
             "ilvl": it.get("item_level") or 0,
             "req": req,
@@ -849,10 +910,13 @@ def build_items():
         compiled.append(rec)
         seen_ids.add(iid)
 
-    # Append curated WoW: Forever Phase 1 Raid Highlights
+    # Append curated WoW: Forever Phase 1 Raid Highlights (with authentic icons)
     for ci in CURATED_PHASE1_RAID_ITEMS:
         if ci["id"] not in seen_ids:
-            compiled.append(ci)
+            item_copy = dict(ci)
+            if not item_copy.get("ic"):
+                item_copy["ic"] = fallback_item_icon(item_copy["cls"], item_copy["sub"], item_copy["slot"])
+            compiled.append(item_copy)
 
     # Sort deterministically by item_level desc, quality desc, id asc
     compiled.sort(key=lambda x: (-x["ilvl"], -x["q"], x["id"]))
@@ -1132,6 +1196,38 @@ def build_talents():
         },
     }
 
+    TALENT_ICON_FALLBACKS = {
+        "Nature's Splendor": "spell_nature_natureguardian",
+        "Rapid Killing": "ability_hunter_rapidkilling",
+        "Sniper Shot": "ability_hunter_snipershot",
+        "Predator's Edge": "ability_hunter_raptorstrike",
+        "Survivalist's Discipline": "ability_hunter_survivalist",
+        "Strider Kick": "ability_kick",
+        "Lacerating Strikes": "ability_gouge",
+        "Heating Up": "ability_mage_hotstreak",
+        "Sacred Duty": "spell_holy_divineintervention",
+        "Templar's Bulwark": "spell_holy_avengersshield",
+        "Iron Creed": "spell_holy_devotion",
+        "Holy Conduit": "spell_holy_innerfire",
+        "Sacred Arbiter": "spell_holy_crusaderstrike",
+        "Unsealed Wrath": "spell_holy_sealofwrath",
+        "Twist of Light": "spell_holy_sealofwrath",
+        "Power in Light": "spell_holy_powerinfusion",
+        "Holy Binding": "spell_holy_blindingheal",
+        "Devouring Contagion": "spell_shadow_blackplague",
+        "Riptide": "spell_nature_riptide",
+        "Call of Thunder": "spell_nature_callstorm",
+        "Demonic Aegis": "spell_shadow_ragingscream",
+        "Decimation": "spell_fire_fireball02",
+        "Demonic Pact": "spell_shadow_demonicpact",
+        "Improved Tactical Mastery": "spell_nature_enchantarmor",
+        "Weaponmaster": "inv_sword_27",
+        "Blood Craze": "spell_shadow_summonimp",
+        "Vanguard": "ability_warrior_charge",
+        "Primal Bite / Shifting Power": "ability_druid_ferociousbite",
+        "Death Mark": "ability_rogue_shadowstrikes",
+    }
+
     out = {}
     for cls in ["warrior", "paladin", "hunter", "rogue", "priest", "shaman", "mage", "warlock", "druid"]:
         raw_trees = json.load(open(f"{SCRATCH}/talents/{cls}.json"))
@@ -1141,9 +1237,11 @@ def build_talents():
         for t in trees:
             ctals = []
             for tal in t["talents"]:
+                icon_name = (tal.get("icon") or TALENT_ICON_FALLBACKS.get(tal["name"]) or "inv_misc_questionmark").lower()
                 entry = {
                     "id": tal["fieldName"],
                     "name": tal["name"],
+                    "ic": icon_name,
                     "r": tal["location"]["rowIdx"],
                     "c": tal["location"]["colIdx"],
                     "max": tal["maxPoints"],
@@ -1153,7 +1251,11 @@ def build_talents():
                 if tal.get("prereqLocation"):
                     entry["pre"] = [tal["prereqLocation"]["rowIdx"], tal["prereqLocation"]["colIdx"]]
                 ctals.append(entry)
-            clean_trees.append({"name": t["name"], "talents": ctals})
+            clean_trees.append({
+                "name": t["name"],
+                "bg": t.get("backgroundUrl") or "",
+                "talents": ctals,
+            })
 
         presets = {}
         for spec_id, cfg in SPEC_BUILD_MAP[cls].items():
