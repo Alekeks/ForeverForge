@@ -38,7 +38,7 @@ jobs:
 
       - name: Build web frontend
         run: |
-          npm ci
+          npm install
           npm run build
 
       - name: Pack embedded desktop assets & icon
