@@ -2132,6 +2132,145 @@ a:hover { text-decoration: underline; }
   outline: none;
 }
 
+/* ============================================================================
+   Item Set Bonuses, Combat Procs & Shield Reflect / Active Block UI
+   ============================================================================ */
+.stat-line.stat-highlight {
+  border-color: rgba(46, 201, 93, 0.35);
+  background: rgba(34, 138, 72, 0.11);
+}
+.stat-line.stat-highlight span:last-child {
+  color: #7ef29a;
+  font-weight: 700;
+}
+
+.active-sets-box {
+  margin-top: 11px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border-muted);
+}
+.active-set-card {
+  padding: 7px 9px;
+  border-radius: 5px;
+  background: rgba(20, 42, 26, 0.45);
+  border: 1px solid rgba(46, 201, 93, 0.35);
+  margin-bottom: 6px;
+}
+.active-set-card:last-child {
+  margin-bottom: 0;
+}
+.active-set-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--wow-yellow);
+  margin-bottom: 3px;
+}
+.active-set-count {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: #7ef29a;
+}
+.active-set-line {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--wow-green);
+}
+
+.item-effect-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+.set-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--wow-yellow);
+  background: rgba(212, 166, 74, 0.12);
+  border: 1px solid rgba(212, 166, 74, 0.35);
+}
+.set-chip.active {
+  color: #7ef29a;
+  background: rgba(46, 201, 93, 0.14);
+  border-color: rgba(46, 201, 93, 0.45);
+}
+.effect-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: #82d4ff;
+  background: rgba(56, 152, 236, 0.13);
+  border: 1px solid rgba(56, 152, 236, 0.38);
+}
+
+.alt-tag.tag-set {
+  color: #7ef29a;
+  border-color: rgba(46, 201, 93, 0.4);
+  background: rgba(46, 201, 93, 0.13);
+}
+.alt-set-hints {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+.alt-set-hint {
+  font-size: 11.5px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  line-height: 1.35;
+}
+.alt-set-hint.gain {
+  color: #7ef29a;
+  background: rgba(46, 201, 93, 0.12);
+  border: 1px solid rgba(46, 201, 93, 0.35);
+}
+.alt-set-hint.loss {
+  color: #ffb86c;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.tt-wow-eval {
+  margin-top: 6px;
+  padding: 4px 7px;
+  border-radius: 4px;
+  background: rgba(56, 152, 236, 0.12);
+  border: 1px solid rgba(56, 152, 236, 0.35);
+  color: #82d4ff;
+  font-size: 11px;
+  line-height: 1.35;
+}
+.tt-wow-eval-lbl {
+  font-weight: 700;
+  color: #bae6fd;
+  margin-right: 4px;
+}
+.tt-wow-set {
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(212, 166, 74, 0.25);
+  font-size: 11.5px;
+  line-height: 1.38;
+}
+.tt-wow-set-title {
+  color: var(--wow-yellow);
+  font-weight: 700;
+  margin-bottom: 3px;
+}
+
 /* Responsive */
 @media (max-width: 1180px) {
   .forge-grid { grid-template-columns: 1fr; }

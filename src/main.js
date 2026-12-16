@@ -32,6 +32,7 @@ import {
 const state = {
   items: [],
   talents: {},
+  sets: {},
   loaded: false,
 
   step: 1, // 1 = Character Forge, 2 = Talent Architect, 3 = Gear Path & Stat Foundry
@@ -123,7 +124,7 @@ function summarizeItemStats(it) {
   if (it.dodge) pills.push(`+${it.dodge}% Dodge`);
   if (it.parry) pills.push(`+${it.parry}% Parry`);
   if (it.blk) pills.push(`+${it.blk}% Block`);
-  if (it.bv) pills.push(`+${it.bv} Blk Val`);
+  if (it.bv) pills.push(it.slot === 'Shield' ? `${it.bv} Block` : `+${it.bv} Blk Val`);
   if (it.mp5) pills.push(`+${it.mp5} MP5`);
   if (it.arm && (it.slot === 'Shield' || pills.length < 2)) pills.push(`${it.arm} Armor`);
   return pills;
@@ -137,7 +138,7 @@ function computeStatDiff(candidateItem, currentItem) {
     ['sp', 'SP', 0], ['heal', 'Heal', 0], ['sd', 'Dmg', 0],
     ['hit', '% Hit', 1], ['crit', '% Crit', 1], ['exp', '% Exp', 1],
     ['haste', '% Haste', 1], ['def', 'Def', 0], ['dodge', '% Dodge', 1],
-    ['parry', '% Parry', 1], ['blk', '% Block', 1], ['mp5', 'MP5', 0],
+    ['parry', '% Parry', 1], ['blk', '% Block', 1], ['bv', 'Blk Val', 0], ['mp5', 'MP5', 0],
   ];
   const diffs = [];
   for (const [k, label, dec] of fields) {
@@ -178,7 +179,7 @@ function runGearGeneration(preserveOverrides = false) {
     includeRaids: state.includeRaids,
     includePvp: state.includePvp,
     convenienceBias: state.convenienceBias,
-  }, tmods);
+  }, tmods, state.sets);
 
   state.gearPlan = plan;
   const nextEquipped = {};
@@ -338,7 +339,18 @@ function showTalentTooltip(ev, treeIdx, tal) {
   positionTooltip(ev);
 }
 
-function showItemTooltip(ev, item, source) {
+function getEquippedCountForSet(sid) {
+  if (!sid) return 0;
+  const mhIs2H = state.equipped?.MainHand?.item?.slot === 'Two-Hand';
+  let count = 0;
+  for (const [k, entry] of Object.entries(state.equipped || {})) {
+    if (k === 'OffHand' && mhIs2H) continue;
+    if (entry?.item?.sid === sid) count += 1;
+  }
+  return count;
+}
+
+function showItemTooltip(ev, item, source, effectEval = null) {
   if (!item) return;
   const tt = ensureTooltip();
   const qm = QUALITY_META[item.q] || QUALITY_META[1];
@@ -347,6 +359,7 @@ function showItemTooltip(ev, item, source) {
 
   const whiteStats = [];
   if (item.arm) whiteStats.push(`${item.arm} Armor`);
+  if (item.slot === 'Shield' && item.bv) whiteStats.push(`${item.bv} Block`);
   if (item.str) whiteStats.push(`+${item.str} Strength`);
   if (item.agi) whiteStats.push(`+${item.agi} Agility`);
   if (item.sta) whiteStats.push(`+${item.sta} Stamina`);
@@ -368,11 +381,53 @@ function showItemTooltip(ev, item, source) {
   if (item.dodge) greenEquips.push(`Equip: Increases your chance to dodge by ${item.dodge}%.`);
   if (item.parry) greenEquips.push(`Equip: Increases your chance to parry by ${item.parry}%.`);
   if (item.blk) greenEquips.push(`Equip: Increases your chance to block with a shield by ${item.blk}%.`);
-  if (item.bv) greenEquips.push(`Equip: Increases the block value of your shield by ${item.bv}.`);
+  if (item.bv && item.slot !== 'Shield') greenEquips.push(`Equip: Increases the block value of your shield by ${item.bv}.`);
   if (item.mp5) greenEquips.push(`Equip: Restores ${item.mp5} mana per 5 sec.`);
-  if (item.fx && !greenEquips.length) greenEquips.push(item.fx);
-  else if (item.fx && (item.fx.toLowerCase().includes('use:') || item.fx.toLowerCase().includes('chance on'))) {
-    greenEquips.push(item.fx);
+
+  if (item.fx) {
+    const fl = item.fx.toLowerCase();
+    const isSpecialFx =
+      fl.includes('use:') ||
+      fl.includes('chance on') ||
+      fl.includes('chance when') ||
+      fl.includes('when struck') ||
+      fl.includes('when you block') ||
+      fl.includes('when the shield blocks') ||
+      fl.includes('every time you block') ||
+      fl.includes('reflect') ||
+      !greenEquips.length;
+    if (isSpecialFx) {
+      for (const part of item.fx.split('|').map((p) => p.trim()).filter(Boolean)) {
+        if (!greenEquips.includes(part)) greenEquips.push(part);
+      }
+    }
+  }
+
+  // Evaluated Combat Effect Impact (Procs, Extra Attacks, Shield Reflect, Block Procs)
+  let effectBlock = '';
+  if (effectEval?.tags?.length) {
+    effectBlock = `
+      <div class="tt-wow-eval">
+        <span class="tt-wow-eval-lbl">ForeverForge Eval:</span>
+        <span>${esc(effectEval.tags.join(' · '))}</span>
+      </div>
+    `;
+  }
+
+  // Authentic Classic WoW Item Set Section
+  let setBlock = '';
+  const setDef = item.sid ? state.sets[item.sid] : null;
+  if (setDef) {
+    const eqCount = getEquippedCountForSet(item.sid);
+    setBlock = `
+      <div class="tt-wow-set">
+        <div class="tt-wow-set-title">${esc(setDef.name)} (${eqCount}/${setDef.pieces.length})</div>
+        ${(setDef.bonuses || []).map((b) => {
+          const isAct = eqCount >= b.c;
+          return `<div class="${isAct ? 'tt-wow-green' : 'tt-wow-muted'}">(${b.c}) Set: ${esc(b.desc)}</div>`;
+        }).join('')}
+      </div>
+    `;
   }
 
   let priceBlock = '';
@@ -419,6 +474,8 @@ function showItemTooltip(ev, item, source) {
     ${whiteStats.map((l) => `<div class="tt-wow-white">${esc(l)}</div>`).join('')}
     ${item.req ? `<div class="tt-wow-white" style="margin-top:3px">Requires Level ${item.req}</div>` : ''}
     ${greenEquips.map((l) => `<div class="tt-wow-green">${esc(l)}</div>`).join('')}
+    ${effectBlock}
+    ${setBlock}
     ${source ? `<div class="tt-wow-src">${esc(formatSourceLine(source))}</div>` : ''}
     ${priceBlock}
   `;
@@ -1316,7 +1373,7 @@ function renderStatSidebar(stats, tmods) {
                       <strong>${stats.hit}% / ${stats.hitCapTarget}% ${stats.hit >= stats.hitCapTarget ? '✓' : ''}</strong>
                     </div>
                     <div class="cap-bar"><div class="cap-fill ${stats.hit >= stats.hitCapTarget ? 'capped' : ''}" style="width:${hitPctBar}%"></div></div>
-                    <div class="cap-sub">Gear ${stats.gearHit}% + Tal ${stats.talentHit}%${stats.racialHit ? ` + Race ${stats.racialHit}%` : ''}</div>
+                    <div class="cap-sub">Gear ${+(stats.gearHit - (stats.setHit || 0)).toFixed(2)}%${stats.setHit ? ` + Set ${stats.setHit}%` : ''} + Tal ${stats.talentHit}%${stats.racialHit ? ` + Race ${stats.racialHit}%` : ''}</div>
                   </div>
                 ` : ''}
 
@@ -1326,7 +1383,7 @@ function renderStatSidebar(stats, tmods) {
                     <strong>${stats.crit}%</strong>
                   </div>
                   <div class="cap-bar"><div class="cap-fill" style="width:${Math.min(100, Math.round(stats.crit * 2.5))}%"></div></div>
-                  <div class="cap-sub">Gear ${stats.gearCrit}% + Tal ${stats.talentCrit}%${stats.racialCrit ? ` + Race ${stats.racialCrit}%` : ''} + Base</div>
+                  <div class="cap-sub">Gear ${+(stats.gearCrit - (stats.setCrit || 0)).toFixed(2)}%${stats.setCrit ? ` + Set ${stats.setCrit}%` : ''} + Tal ${stats.talentCrit}%${stats.racialCrit ? ` + Race ${stats.racialCrit}%` : ''} + Base</div>
                 </div>
 
                 ${stats.expCapTarget > 0 ? `
@@ -1413,15 +1470,46 @@ function renderStatSidebar(stats, tmods) {
             ${stats.mhDps > 0 ? `<div class="stat-line"><span>MH DPS</span><span>${stats.mhDps}</span></div>` : ''}
             ${stats.ohDps > 0 ? `<div class="stat-line"><span>OH DPS</span><span>${stats.ohDps}</span></div>` : ''}
             ${stats.rDps > 0 ? `<div class="stat-line"><span>Ranged DPS</span><span>${stats.rDps}</span></div>` : ''}
+            ${stats.procDps > 0.4 ? `<div class="stat-line stat-highlight" title="Estimated extra DPS from weapon chance-on-hit effects, extra-attack procs, and set procs (scaled by class cadence &amp; Windfury/Flurry)"><span>Proc DPS</span><span>+${stats.procDps}</span></div>` : ''}
+            ${stats.reflectDps > 0.4 ? `<div class="stat-line stat-highlight" title="Estimated threat &amp; reflect DPS from On-Block and When-Struck shield effects (amplified by Holy Shield / Redoubt active block)"><span>Reflect DPS</span><span>+${stats.reflectDps}</span></div>` : ''}
             ${stats.haste > 0 ? `<div class="stat-line"><span>Haste</span><span>${stats.haste}%</span></div>` : ''}
             ${(spec.roleKey === 'healer' || spec.roleKey === 'caster' || stats.mp5 > 0) ? `<div class="stat-line"><span>MP5</span><span>${stats.mp5}</span></div>` : ''}
             ${spec.roleKey === 'tank' ? `
               <div class="stat-line"><span>Defense</span><span>${stats.defense}</span></div>
               <div class="stat-line"><span>Dodge</span><span>${stats.dodge}%</span></div>
               <div class="stat-line"><span>Parry</span><span>${stats.parry}%</span></div>
-              <div class="stat-line"><span>Block</span><span>${stats.block}%</span></div>
+              <div class="stat-line"><span>Passive Block</span><span>${stats.block}%</span></div>
+            ` : stats.hasShield ? `
+              <div class="stat-line"><span>Passive Block</span><span>${stats.block}%</span></div>
+            ` : ''}
+            ${(stats.hasShield && stats.activeBlock > stats.block) ? `
+              <div class="stat-line stat-highlight" title="Effective combat block rate including active talents (Holy Shield / Redoubt / Shield Block) and shield block procs"><span>Active Block</span><span>${stats.activeBlock}%</span></div>
+            ` : ''}
+            ${(stats.hasShield && stats.effectiveBv > 0) ? `
+              <div class="stat-line stat-highlight" title="Total damage blocked per block: (Strength / 20 + Shield Block ${stats.bv}) × Shield Spec"><span>Block Value</span><span>${stats.effectiveBv}</span></div>
             ` : ''}
           </div>
+
+          ${(() => {
+            const shownSets = (stats.activeSets || []).filter((s) => s.activeCount > 0);
+            if (!shownSets.length) return '';
+            return `
+              <div class="active-sets-box">
+                <div style="font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--wow-green);margin-bottom:6px">Active Item Set Bonuses</div>
+                ${shownSets.map((s) => `
+                  <div class="active-set-card">
+                    <div class="active-set-head">
+                      <span>${esc(s.name)}</span>
+                      <span class="active-set-count">${s.equippedCount}/${s.totalPieces}</span>
+                    </div>
+                    ${s.bonuses.filter((b) => b.active).map((b) => `
+                      <div class="active-set-line">(${b.c}) Set: ${esc(b.desc)}</div>
+                    `).join('')}
+                  </div>
+                `).join('')}
+              </div>
+            `;
+          })()}
 
           ${tmods.synergies.length ? `
             <div style="margin-top:11px;padding-top:9px;border-top:1px solid var(--border-muted)">
@@ -1484,6 +1572,10 @@ function renderSlotCards() {
             const pills = summarizeItemStats(it).slice(0, 5);
             const altCount = Math.max(0, (sp?.options?.length || 1) - 1);
             const priceHtml = renderPriceChips(it, { compact: true, showUnlisted: false });
+            const setDef = it.sid ? state.sets[it.sid] : null;
+            const setCount = setDef ? getEquippedCountForSet(it.sid) : 0;
+            const setHasActive = setDef ? setDef.bonuses.some((b) => setCount >= b.c) : false;
+            const effectTags = (entry.effectEval?.tags || []).slice(0, 2);
 
             return `
               <button class="slot-card ${state.inspectedSlot === sl.key ? 'active-inspect' : ''}" data-inspect-slot="${sl.key}" data-hover-item="${it.id}" data-hover-slot="${sl.key}">
@@ -1506,6 +1598,12 @@ function renderSlotCards() {
                 <div class="item-stats-pills">
                   ${pills.map((p) => `<span class="stat-pill">${esc(p)}</span>`).join('')}
                 </div>
+                ${(setDef || effectTags.length) ? `
+                  <div class="item-effect-row">
+                    ${setDef ? `<span class="set-chip ${setHasActive ? 'active' : ''}">${esc(setDef.name)} (${setCount}/${setDef.pieces.length})</span>` : ''}
+                    ${effectTags.map((t) => `<span class="effect-chip">${esc(t)}</span>`).join('')}
+                  </div>
+                ` : ''}
                 <div class="item-src-line">${esc(formatSourceLine(entry.source))}</div>
                 ${priceHtml ? `<div class="item-price-row">${priceHtml}</div>` : ''}
                 <div class="slot-card-foot">
@@ -1604,7 +1702,7 @@ function renderSlotDrawer() {
         <div class="drawer-head">
           <div>
             <h2>${esc(sl.label)} — Alternates &amp; Paths</h2>
-            <div style="font-size:12px;color:var(--text-secondary)">Compare stat power, acquisition ease, and live ${esc(marketLabel)} prices. <a href="${UMBRAL_HOME}" target="_blank" rel="noopener" style="color:var(--gold)">Data by Umbral Market ↗</a></div>
+            <div style="font-size:12px;color:var(--text-secondary)">Compare stat power, combat procs, set bonuses, acquisition ease, and live ${esc(marketLabel)} prices. <a href="${UMBRAL_HOME}" target="_blank" rel="noopener" style="color:var(--gold)">Data by Umbral Market ↗</a></div>
           </div>
           <button class="btn btn-secondary btn-sm" id="btn-close-drawer">Close ✕</button>
         </div>
@@ -1618,6 +1716,32 @@ function renderSlotDrawer() {
             const diffs = computeStatDiff(it, currentEntry?.item);
             const pricing = getItemPricing(it, state.ahEntry);
             const priceHtml = renderPriceChips(it, { compact: false, showUnlisted: true });
+            const effectTags = opt.effectEval?.tags || [];
+            const setDef = it.sid ? state.sets[it.sid] : null;
+            const setCount = setDef ? getEquippedCountForSet(it.sid) : 0;
+
+            // Detect Set Bonus activation or breakage on swap
+            const setHints = [];
+            if (!isEquipped) {
+              if (setDef && currentEntry?.item?.sid !== it.sid) {
+                const nextCount = setCount + 1;
+                for (const b of setDef.bonuses || []) {
+                  if (setCount < b.c && nextCount >= b.c) {
+                    setHints.push({ kind: 'gain', text: `✦ Activates ${setDef.name} (${b.c}pc): ${b.desc}` });
+                  }
+                }
+              }
+              const curSid = currentEntry?.item?.sid;
+              if (curSid && curSid !== it.sid && state.sets[curSid]) {
+                const curDef = state.sets[curSid];
+                const curCnt = getEquippedCountForSet(curSid);
+                for (const b of curDef.bonuses || []) {
+                  if (curCnt >= b.c && curCnt - 1 < b.c) {
+                    setHints.push({ kind: 'loss', text: `⚠ Breaks ${curDef.name} (${b.c}pc): ${b.desc}` });
+                  }
+                }
+              }
+            }
 
             return `
               <div class="alt-card ${isEquipped ? 'is-equipped' : ''}" data-hover-item="${it.id}" data-hover-slot="${sl.key}">
@@ -1627,7 +1751,8 @@ function renderSlotDrawer() {
                     <div style="min-width:0;flex:1">
                       <div class="alt-badges">
                         ${isEquipped ? '<span class="alt-tag tag-equipped">Equipped</span>' : ''}
-                        ${(opt.badges || []).map((b) => `<span class="alt-tag">${esc(b)}</span>`).join('')}
+                        ${(opt.badges || []).map((b) => `<span class="alt-tag ${b.startsWith('Set Bonus') ? 'tag-set' : ''}">${esc(b)}</span>`).join('')}
+                        ${setDef ? `<span class="alt-tag tag-set">${esc(setDef.name)} (${setCount}/${setDef.pieces.length})</span>` : ''}
                       </div>
                       <div class="item-name" style="color:${qm.color};font-size:15px">${esc(it.name)}</div>
                       <div class="item-meta-line">
@@ -1650,6 +1775,18 @@ function renderSlotDrawer() {
                 <div class="item-stats-pills">
                   ${pills.map((p) => `<span class="stat-pill">${esc(p)}</span>`).join('')}
                 </div>
+
+                ${effectTags.length ? `
+                  <div class="item-effect-row" style="margin-top:6px">
+                    ${effectTags.map((t) => `<span class="effect-chip">${esc(t)}</span>`).join('')}
+                  </div>
+                ` : ''}
+
+                ${setHints.length ? `
+                  <div class="alt-set-hints">
+                    ${setHints.map((h) => `<div class="alt-set-hint ${h.kind}">${esc(h.text)}</div>`).join('')}
+                  </div>
+                ` : ''}
 
                 ${it.fx ? `<div class="alt-fx">${esc(it.fx)}</div>` : ''}
 
@@ -1762,7 +1899,7 @@ function renderFoundryLiveContent() {
     specId: state.specId,
     raceId: state.raceId,
     level: state.level,
-  }, tmods);
+  }, tmods, state.sets);
 
   return `
     <div class="foundry-layout">
@@ -1785,7 +1922,7 @@ function renderStep3Foundry() {
     <div class="page-head">
       <div>
         <h1>Character &amp; Gear Path — Lv ${state.level} ${esc(race.name)} <span style="color:${cls.color}">${esc(spec.name)} ${esc(cls.name)}</span></h1>
-        <p>Evaluated <strong>${state.gearPlan.eligibleCount.toLocaleString()}</strong> equippable, ${race.factionName}-accessible items obtainable at Level ${state.level}. Tracking vendor costs and <strong id="step3-market-label">${esc(getActiveMarketLabel())}</strong> Auction House prices.</p>
+        <p>Evaluated <strong>${state.gearPlan.eligibleCount.toLocaleString()}</strong> equippable, ${race.factionName}-accessible items obtainable at Level ${state.level}. Tracking set bonuses, weapon procs, shield block/reflect, and <strong id="step3-market-label">${esc(getActiveMarketLabel())}</strong> Auction House prices.</p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn btn-secondary btn-sm" data-nav-step="2">← Edit Talents</button>
@@ -1879,7 +2016,8 @@ function bindFoundryLiveEvents() {
     el.addEventListener('mouseenter', (ev) => {
       const spOpt = state.gearPlan?.slotPlans?.[slotKey]?.options?.find((o) => o.item.id === id);
       const src = spOpt?.source || state.equipped?.[slotKey]?.source || item.src?.[0];
-      showItemTooltip(ev, item, src);
+      const effEval = spOpt?.effectEval || (state.equipped?.[slotKey]?.item?.id === id ? state.equipped[slotKey].effectEval : null);
+      showItemTooltip(ev, item, src, effEval);
     });
     el.addEventListener('mousemove', positionTooltip);
     el.addEventListener('mouseleave', hideTooltip);
@@ -2212,13 +2350,21 @@ window.addEventListener('resize', () => {
 // ============================================================================
 async function boot() {
   try {
-    const [itemsRes, talentsRes, ahRes] = await Promise.all([
+    const [itemsRes, talentsRes, setsRes, ahRes] = await Promise.all([
       fetch('/data/items.json'),
       fetch('/data/talents.json'),
+      fetch('/data/sets.json').catch(() => null),
       fetch('/data/ah_prices.json').catch(() => null),
     ]);
     state.items = await itemsRes.json();
     state.talents = await talentsRes.json();
+    if (setsRes && setsRes.ok) {
+      try {
+        state.sets = await setsRes.json();
+      } catch {
+        state.sets = {};
+      }
+    }
     if (ahRes && ahRes.ok) {
       try {
         state.ahBundled = await ahRes.json();

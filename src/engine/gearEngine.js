@@ -7,6 +7,9 @@
  */
 
 import { CLASSES, RACES, getSpec } from './gameMeta.js';
+import {
+  buildCombatProfile, evaluateItemEffects, evaluateSetBonus, collectActiveSets,
+} from './effectEngine.js';
 
 export const GEAR_SLOTS = [
   { key: 'Head', label: 'Head', group: 'Armor', itemSlots: ['Head'] },
@@ -199,7 +202,7 @@ export function buildEffectiveWeights(classId, specId, raceId, level, talentMods
   return w;
 }
 
-export function scoreItem(item, weights, spec, level, slotRole = 'normal', hitValueMult = 1.0) {
+function scoreItemDetailed(item, weights, spec, level, slotRole = 'normal', hitValueMult = 1.0, combatProfile = null) {
   let score = 0;
 
   // Primary stats
@@ -212,7 +215,6 @@ export function scoreItem(item, weights, spec, level, slotRole = 'normal', hitVa
   // Armor (important for tanks, minor survivability tiebreaker for everyone else)
   if (item.arm) {
     const armW = weights.arm || 0.008;
-    // Don't let armor cause a healer/caster to pick useless plate/mail over real stats
     score += item.arm * armW;
   }
 
@@ -252,52 +254,45 @@ export function scoreItem(item, weights, spec, level, slotRole = 'normal', hitVa
         score += item.dps * (weights.rdps || 16);
         if (spec.slowWeapon && item.spd >= 2.7) score += (item.spd - 2.4) * 18;
       } else if (item.sub === 'Wand') {
-        // Casters love wand DPS while leveling, stats at 60
         score += item.dps * (level < 55 ? 2.2 : 0.45);
       } else {
-        // Melee/tank stat stick ranged slot: almost pure stats, tiny DPS tiebreaker
         score += item.dps * 0.15;
       }
     } else if (slotRole === 'offhand') {
-      // Off-hand weapon DPS scaled down compared to MH; fast OH favored for Combat/Fury
       score += item.dps * (weights.dps || 0) * 0.55;
       if (spec.roleKey === 'melee' && item.spd && item.spd <= 1.9) {
         score += 10;
       }
     } else {
-      // Main Hand or Two-Hand
       const isFeral = spec.id === 'feral_cat' || spec.id === 'feral_bear';
       if (isFeral) {
-        // Feral Druids scale off Feral AP & stats, only minor weapon DPS while leveling
         score += item.dps * (level < 40 ? 1.8 : 0.4);
       } else if (spec.roleKey === 'caster' || spec.roleKey === 'healer') {
         score += item.dps * (level < 25 ? 0.5 : 0.05);
       } else {
         score += item.dps * (weights.dps || 0);
-        // Slow top-end weapon bonus for Arms, Retribution, Enhancement, Combat MH
+        // Slow top-end weapon bonus (amplified for Enhancement Shaman Windfury/Stormstrike!)
         if (spec.slowWeapon && item.spd) {
           const idealSpd = item.slot === 'Two-Hand' ? 3.3 : 2.5;
-          if (item.spd >= idealSpd) score += (item.spd - idealSpd + 0.3) * 22;
+          const wfMult = combatProfile?.extraAttackRate >= 0.35 ? 1.35 : 1.0;
+          if (item.spd >= idealSpd) score += (item.spd - idealSpd + 0.3) * 22 * wfMult;
         }
       }
     }
   }
 
-  // Notable Proc / Use Effects Bonus (so Hand of Justice, Eskhandar, Darkmoon, etc. earn proper credit)
+  // Sophisticated Effect, Proc, Extra-Attack, Shield Block & Reflect Evaluation
+  const effectRole = slotRole === 'offhand' ? 'oh' : slotRole;
+  const effectEval = evaluateItemEffects(item, combatProfile, weights, effectRole);
+  score += effectEval.powerBonus;
+
   if (item.fx) {
     const fl = item.fx.toLowerCase();
-    if (fl.includes('extra attack') && spec.roleKey === 'melee') score += 52;
     if (fl.includes('feral combat skill') && (spec.id === 'feral_cat' || spec.id === 'feral_bear')) score += 45;
-    if (fl.includes('restores') && fl.includes('mana') && (spec.roleKey === 'caster' || spec.roleKey === 'healer')) score += 22;
-    if (fl.includes('chance on hit') && spec.roleKey === 'melee') score += 10;
-    if (fl.includes('use:') && item.slot === 'Trinket') score += 28;
-    if (fl.includes('weapon damage') && spec.roleKey === 'melee') score += 14;
-    if (fl.includes('armor penetration') && spec.roleKey === 'melee') score += 15;
     if (fl.includes('healing received') && spec.roleKey === 'tank') score += 26;
-    if (fl.includes('block') && fl.includes('damage') && spec.roleKey === 'tank') score += 20;
-    if (fl.includes('holy strike') && spec.id === 'retribution') score += 30;
-    if (fl.includes('stormstrike') && spec.id === 'enhancement') score += 30;
-    if (fl.includes('legendary')) score += 80;
+    if (fl.includes('holy strike') && spec.id === 'retribution') score += 28;
+    if (fl.includes('stormstrike') && spec.id === 'enhancement') score += 28;
+    if (fl.includes('legendary')) score += 70;
   }
 
   // Relic slot baseline value so class relics always rank cleanly when present
@@ -311,7 +306,14 @@ export function scoreItem(item, weights, spec, level, slotRole = 'normal', hitVa
   }
   score += (item.ilvl || 0) * 0.08;
 
-  return +Math.max(0.1, score).toFixed(2);
+  return {
+    power: +Math.max(0.1, score).toFixed(2),
+    effectEval,
+  };
+}
+
+export function scoreItem(item, weights, spec, level, slotRole = 'normal', hitValueMult = 1.0, combatProfile = null) {
+  return scoreItemDetailed(item, weights, spec, level, slotRole, hitValueMult, combatProfile).power;
 }
 
 /**
@@ -417,9 +419,137 @@ function curateSlotOptions(scoredList, convenienceBias, maxOptions = 8) {
 }
 
 /**
- * Main entry point: generates the complete 17-slot WoW: Forever gear plan + alternates for every slot.
+ * Multi-slot Set Bonus Optimizer:
+ * Scans all live WoW: Forever item sets present in the eligible slot pools and upgrades
+ * slot selections whenever activating a 2pc/3pc/4pc/5pc/6pc/8pc set bonus yields a net
+ * convenience-adjusted power gain over the per-slot tradeoffs (never breaking a higher-value set).
  */
-export function generateGearPlan(allItems, config, talentMods) {
+function optimizeSetBonuses(slotPlans, slotPools, setsData, combatProfile, weights, convenienceBias) {
+  if (!setsData || Object.keys(setsData).length === 0) return;
+
+  const convWeight = convenienceBias * 0.36;
+  const effScore = (entry, maxP) => {
+    if (!entry) return 0;
+    const p = entry.power || 0;
+    const convBonus = ((entry.source?.effConv || 50) / 100) * Math.max(10, maxP || 10);
+    return p * (1 - convWeight) + convBonus * convWeight;
+  };
+
+  const getEquippedMap = () => {
+    const map = {};
+    for (const [k, plan] of Object.entries(slotPlans)) {
+      if (plan?.selected) map[k] = plan.selected;
+    }
+    return map;
+  };
+
+  // Up to 3 greedy passes so complementary sets (e.g. Devilsaur 2pc + Dal'Rend 2pc) can both activate!
+  for (let pass = 0; pass < 3; pass++) {
+    const curEquipped = getEquippedMap();
+    const curSetPower = collectActiveSets(curEquipped, setsData, combatProfile, weights).totalSetPower;
+    const mhIs2H = curEquipped.MainHand?.item?.slot === 'Two-Hand';
+
+    let bestUpgrade = null;
+
+    for (const [sid, setDef] of Object.entries(setsData)) {
+      if (!setDef?.bonuses?.length) continue;
+
+      // Find the best eligible candidate for this set in each slot
+      const bySlotCand = [];
+      const seenItemIds = new Set();
+
+      // Check whether this set itself contains a MainHand piece (allows unlocking OffHand from 2H, e.g. Dal'Rend's)
+      const setHasMh = (slotPools.MainHand || []).some((e) => e.item.sid === sid && e.item.slot !== 'Two-Hand');
+
+      for (const [slotKey, pool] of Object.entries(slotPools)) {
+        if (!pool?.length || !slotPlans[slotKey]) continue;
+        if (slotKey === 'OffHand' && mhIs2H && !setHasMh) continue;
+
+        const maxP = slotPlans[slotKey].maxPower || 1;
+        const setCands = pool.filter((e) => e.item.sid === sid && !seenItemIds.has(e.item.id));
+        if (!setCands.length) continue;
+
+        // Pick best candidate in this slot by convenience-adjusted score
+        setCands.sort((a, b) => effScore(b, maxP) - effScore(a, maxP));
+        const cand = setCands[0];
+
+        // Guardrail: never equip a severely outdated piece (< 48% of slot BiS power)
+        const pctOfBis = maxP > 0 ? Math.min(100, Math.round((cand.power / maxP) * 100)) : 100;
+        if (pctOfBis < 48) continue;
+
+        seenItemIds.add(cand.item.id);
+        const cur = slotPlans[slotKey].selected;
+        const alreadyEquipped = cur?.item?.id === cand.item.id;
+        const tradeoff = alreadyEquipped ? 0 : Math.max(0, effScore(cur, maxP) - effScore(cand, maxP));
+        bySlotCand.push({ slotKey, cand, maxP, pctOfBis, tradeoff, alreadyEquipped });
+      }
+
+      if (bySlotCand.length < 2) continue;
+
+      // Sort cheapest-to-adopt slots first (already-equipped pieces have 0 tradeoff)
+      bySlotCand.sort((a, b) => a.tradeoff - b.tradeoff);
+
+      // Unique bonus thresholds in this set
+      const thresholds = [...new Set(setDef.bonuses.map((b) => b.c))].sort((a, b) => a - b);
+      for (const k of thresholds) {
+        if (k > bySlotCand.length) continue;
+        const chosen = bySlotCand.slice(0, k);
+        // Skip if all k pieces are already equipped
+        if (chosen.every((c) => c.alreadyEquipped)) continue;
+
+        // Build trial equipment map and evaluate exact delta across ALL active sets
+        const trialEquipped = { ...curEquipped };
+        let totalTradeoff = 0;
+        for (const c of chosen) {
+          trialEquipped[c.slotKey] = c.cand;
+          totalTradeoff += c.tradeoff;
+        }
+
+        // If swapping in a 1H MainHand + OffHand combo from a 2H, include OffHand swap cleanly
+        const newSetPower = collectActiveSets(trialEquipped, setsData, combatProfile, weights).totalSetPower;
+        const deltaSetPower = (newSetPower - curSetPower) * (1 - convWeight);
+        const netGain = deltaSetPower - totalTradeoff;
+
+        if (netGain > 1.5 && (!bestUpgrade || netGain > bestUpgrade.netGain)) {
+          bestUpgrade = { sid, setDef, k, chosen, netGain };
+        }
+      }
+    }
+
+    if (!bestUpgrade) break;
+
+    // Apply winning set upgrade to slotPlans
+    const badgeLabel = `Set Bonus (${bestUpgrade.k}pc)`;
+    for (const { slotKey, cand, maxP, pctOfBis } of bestUpgrade.chosen) {
+      const plan = slotPlans[slotKey];
+      const existing = plan.options.find((o) => o.item.id === cand.item.id);
+      if (existing) {
+        if (!existing.badges.includes(badgeLabel)) existing.badges.push(badgeLabel);
+        plan.selected = existing;
+      } else {
+        const blended = blendedRankScore(cand.power, maxP, cand.source.effConv, convenienceBias);
+        const newOpt = { ...cand, pctOfBis, blended, badges: [badgeLabel] };
+        plan.options.push(newOpt);
+        plan.options.sort((a, b) => {
+          if (a.badges.includes('Best in Slot')) return -1;
+          if (b.badges.includes('Best in Slot')) return 1;
+          return b.power - a.power;
+        });
+        plan.selected = newOpt;
+      }
+      if (slotKey === 'MainHand' && cand.item.slot !== 'Two-Hand' && slotPlans.OffHand) {
+        slotPlans.OffHand.lockedByTwoHand = false;
+      }
+    }
+  }
+}
+
+/**
+ * Main entry point: generates the complete 17-slot WoW: Forever gear plan + alternates for every slot,
+ * incorporating combat cadence (Shaman Windfury/Stormstrike, Prot Paladin Holy Shield/Redoubt),
+ * weapon procs, shield block/reflect effects, and multi-slot set bonus optimization.
+ */
+export function generateGearPlan(allItems, config, talentMods, setsData = {}) {
   const { classId, specId, raceId, level, includeDungeons, includeRaids, includePvp = false, convenienceBias = 0.35 } = config;
   const clsInfo = CLASSES[classId];
   const raceInfo = RACES[raceId];
@@ -427,6 +557,7 @@ export function generateGearPlan(allItems, config, talentMods) {
   const faction = raceInfo.faction;
 
   const weights = buildEffectiveWeights(classId, specId, raceId, level, talentMods);
+  const combatProfile = buildCombatProfile(classId, specId, spec, level, talentMods);
 
   // Determine effective weapon style from spec + edited talents + level
   let weaponStyle = talentMods?.weaponOverride || spec.weaponStyle;
@@ -453,6 +584,7 @@ export function generateGearPlan(allItems, config, talentMods) {
   }
 
   const slotPlans = {};
+  const slotPools = {};
   const usedUniqueIds = new Set();
 
   // Helper to score & curate a simple armor/accessory slot
@@ -462,10 +594,11 @@ export function generateGearPlan(allItems, config, talentMods) {
       for (const e of bySlot[s] || []) {
         if (e.item.uniq && usedUniqueIds.has(e.item.id)) continue;
         if (filterFn && !filterFn(e.item)) continue;
-        const power = scoreItem(e.item, weights, spec, level, slotRole);
-        pool.push({ ...e, power });
+        const { power, effectEval } = scoreItemDetailed(e.item, weights, spec, level, slotRole, 1.0, combatProfile);
+        pool.push({ ...e, power, effectEval });
       }
     }
+    slotPools[slotKey] = pool;
     const plan = curateSlotOptions(pool, convenienceBias, 8);
     if (plan.selected?.item?.uniq) usedUniqueIds.add(plan.selected.item.id);
     slotPlans[slotKey] = plan;
@@ -481,7 +614,6 @@ export function generateGearPlan(allItems, config, talentMods) {
   solveSingleSlot('Finger2', ['Finger'], 'normal', (it) => {
     const f1 = slotPlans.Finger1?.selected?.item;
     if (!f1) return true;
-    // Avoid picking the exact same ring twice if unique or if other good rings exist
     if (it.uniq && it.id === f1.id) return false;
     return it.id !== f1.id;
   });
@@ -511,7 +643,8 @@ export function generateGearPlan(allItems, config, talentMods) {
     for (const s of slots) {
       for (const e of bySlot[s] || []) {
         if (filterFn && !filterFn(e.item)) continue;
-        arr.push({ ...e, power: scoreItem(e.item, weights, spec, level, role) });
+        const { power, effectEval } = scoreItemDetailed(e.item, weights, spec, level, role, 1.0, combatProfile);
+        arr.push({ ...e, power, effectEval });
       }
     }
     return arr;
@@ -522,12 +655,15 @@ export function generateGearPlan(allItems, config, talentMods) {
     const shPool = scorePool(['Shield', 'Held In Off-hand'], 'offhand', (it) =>
       spec.roleKey === 'tank' ? it.slot === 'Shield' : true
     );
+    slotPools.MainHand = mhPool;
+    slotPools.OffHand = shPool;
     slotPlans.MainHand = curateSlotOptions(mhPool, convenienceBias, 8);
     slotPlans.OffHand = curateSlotOptions(shPool, convenienceBias, 8);
   } else if (weaponStyle === 'dw' || weaponStyle === 'dw_dagger' || weaponStyle === 'dw_sword') {
     const mhFilter = weaponStyle === 'dw_dagger' ? (it) => it.sub === 'Dagger' : null;
     let mhPool = scorePool(['Main Hand', 'One-Hand'], 'mainhand', mhFilter);
     if (!mhPool.length) mhPool = scorePool(['Main Hand', 'One-Hand'], 'mainhand');
+    slotPools.MainHand = mhPool;
     slotPlans.MainHand = curateSlotOptions(mhPool, convenienceBias, 8);
     const mhId = slotPlans.MainHand?.selected?.item?.id;
     const mhUniq = slotPlans.MainHand?.selected?.item?.uniq;
@@ -536,13 +672,16 @@ export function generateGearPlan(allItems, config, talentMods) {
       if (weaponStyle === 'dw_dagger' && classId === 'rogue' && level >= 20) return it.sub === 'Dagger' || it.sub === 'One-Handed Sword';
       return true;
     });
+    slotPools.OffHand = ohPool;
     slotPlans.OffHand = curateSlotOptions(ohPool, convenienceBias, 8);
   } else if (weaponStyle === '1h_only') {
     const mhPool = scorePool(['Main Hand', 'One-Hand'], 'mainhand');
+    slotPools.MainHand = mhPool;
     slotPlans.MainHand = curateSlotOptions(mhPool, convenienceBias, 8);
     slotPlans.OffHand = { selected: null, options: [], maxPower: 0 };
   } else if (weaponStyle === '2h' || weaponStyle === '2h_feral') {
     const twoHPool = scorePool(['Two-Hand'], 'mainhand');
+    slotPools.MainHand = twoHPool;
     slotPlans.MainHand = curateSlotOptions(twoHPool, convenienceBias, 8);
     slotPlans.OffHand = { selected: null, options: [], maxPower: 0, lockedByTwoHand: true };
   } else {
@@ -566,8 +705,10 @@ export function generateGearPlan(allItems, config, talentMods) {
     const twoHScore = twoHPlan.selected?.power || 0;
     const comboScore = (mhPlan.selected?.power || 0) + (ohPlan.selected?.power || 0);
 
+    slotPools.MainHand = [...mhPool, ...twoHPool];
+    slotPools.OffHand = filteredOh;
+
     if (comboScore > twoHScore * 1.02 && mhPlan.selected) {
-      // Combine MH + best 2H alternatives so user can still inspect 2H staves/polearms!
       const mergedMH = curateSlotOptions([...mhPool, ...twoHPool], convenienceBias, 8);
       mergedMH.selected = mhPlan.selected;
       slotPlans.MainHand = mergedMH;
@@ -580,23 +721,30 @@ export function generateGearPlan(allItems, config, talentMods) {
     }
   }
 
+  // Step 2: Multi-slot Set Bonus Optimizer (Devilsaur, Dal'Rend's, Shadowcraft, Lightforge, Elements, etc.)
+  optimizeSetBonuses(slotPlans, slotPools, setsData, combatProfile, weights, convenienceBias);
+
   return {
     eligibleCount: eligible.length,
     weaponStyle,
     weights,
+    combatProfile,
     slotPlans,
   };
 }
 
 /**
  * Computes the complete live Character Stat Overview for the currently selected 17-slot gear set,
- * including base level stats, reworked WoW: Forever racials, and active talent bonuses!
+ * including base level stats, reworked WoW: Forever racials, active talent bonuses,
+ * active Item Set bonuses, weapon/trinket proc DPS, shield reflect DPS, active block %, and effective block value!
  */
-export function computeStatOverview(equippedMap, config, talentMods) {
+export function computeStatOverview(equippedMap, config, talentMods, setsData = {}) {
   const { classId, specId, raceId, level } = config;
   const clsInfo = CLASSES[classId];
   const raceInfo = RACES[raceId];
   const spec = getSpec(classId, specId);
+  const weights = buildEffectiveWeights(classId, specId, raceId, level, talentMods);
+  const combatProfile = buildCombatProfile(classId, specId, spec, level, talentMods);
 
   const lvlScale = (0.18 + 0.82 * ((level - 1) / 59));
   const base = clsInfo.baseStats60;
@@ -611,6 +759,11 @@ export function computeStatOverview(equippedMap, config, talentMods) {
     ilvlSum: 0, ilvlCount: 0, convSum: 0, convCount: 0,
     totalPower: 0,
   };
+
+  let procDps = 0;
+  let reflectDps = 0;
+  let mitigationDps = 0;
+  let extraBlockPct = 0;
 
   const mainHandIs2H = equippedMap.MainHand?.item?.slot === 'Two-Hand';
 
@@ -649,7 +802,49 @@ export function computeStatOverview(equippedMap, config, talentMods) {
     if (it.ilvl) { gear.ilvlSum += it.ilvl; gear.ilvlCount += 1; }
     if (entry.source?.effConv) { gear.convSum += entry.source.effConv; gear.convCount += 1; }
     gear.totalPower += entry.power || 0;
+
+    // Accumulate evaluated weapon/trinket/shield effects (procs, reflect, block procs)
+    const slotRole = slotKey === 'MainHand' ? 'mainhand' : slotKey === 'OffHand' ? 'offhand' : slotKey === 'Ranged' ? 'ranged' : 'normal';
+    const eff = entry.effectEval || evaluateItemEffects(it, combatProfile, weights, slotRole);
+    procDps += eff.procDps || 0;
+    reflectDps += eff.reflectDps || 0;
+    mitigationDps += eff.mitigationDps || 0;
+    extraBlockPct += eff.extraBlockPct || 0;
   }
+
+  // Evaluate Active Item Set Bonuses and fold them directly into character stats!
+  const { activeSets, totalBonusStats, totalSetProcDps, totalSetPower } = collectActiveSets(
+    equippedMap,
+    setsData,
+    combatProfile,
+    weights
+  );
+  procDps += totalSetProcDps || 0;
+  gear.totalPower += totalSetPower || 0;
+
+  const setHit = +(totalBonusStats.hit || 0);
+  const setCrit = +(totalBonusStats.crit || 0);
+  gear.str += totalBonusStats.str || 0;
+  gear.agi += totalBonusStats.agi || 0;
+  gear.sta += totalBonusStats.sta || 0;
+  gear.int += totalBonusStats.int || 0;
+  gear.spi += totalBonusStats.spi || 0;
+  gear.arm += totalBonusStats.arm || 0;
+  gear.ap += totalBonusStats.ap || 0;
+  gear.rap += totalBonusStats.rap || 0;
+  gear.sp += totalBonusStats.sp || 0;
+  gear.sd += totalBonusStats.sd || 0;
+  gear.heal += totalBonusStats.heal || 0;
+  gear.hit += setHit;
+  gear.crit += setCrit;
+  gear.exp += totalBonusStats.exp || 0;
+  gear.haste += totalBonusStats.haste || 0;
+  gear.def += totalBonusStats.def || 0;
+  gear.dodge += totalBonusStats.dodge || 0;
+  gear.parry += totalBonusStats.parry || 0;
+  gear.blk += totalBonusStats.blk || 0;
+  gear.bv += totalBonusStats.bv || 0;
+  gear.mp5 += totalBonusStats.mp5 || 0;
 
   const totalStr = Math.round(base.str * lvlScale) + gear.str;
   const totalAgi = Math.round(base.agi * lvlScale) + gear.agi;
@@ -700,7 +895,14 @@ export function computeStatOverview(equippedMap, config, talentMods) {
   const totalDefense = level * 5 + gear.def + (talentMods?.defense || 0);
   const totalDodge = +(gear.dodge + (raceInfo.mods.dodgePct || 0) + (talentMods?.dodgePct || 0) + totalAgi / 20).toFixed(2);
   const totalParry = +(gear.parry + (talentMods?.parryPct || 0) + (classId === 'warrior' || classId === 'paladin' || classId === 'rogue' || classId === 'hunter' ? 5 : 0)).toFixed(2);
-  const totalBlock = +(gear.blk + (talentMods?.blockPct || 0) + (equippedMap.OffHand?.item?.slot === 'Shield' ? 5 : 0)).toFixed(2);
+
+  const hasShield = !mainHandIs2H && equippedMap.OffHand?.item?.slot === 'Shield';
+  const passiveBlock = hasShield ? +(gear.blk + (talentMods?.blockPct || 0) + 5).toFixed(2) : 0;
+  const activeBlockBonus = hasShield ? (talentMods?.activeBlockPct || 0) + extraBlockPct : 0;
+  const activeBlock = hasShield ? +Math.min(95, passiveBlock + activeBlockBonus).toFixed(2) : 0;
+  const effectiveBv = hasShield
+    ? Math.round((Math.floor(totalStr / 20) + gear.bv) * (talentMods?.blockValueMult || 1))
+    : 0;
 
   // Target caps adjusted for level (at 60 = raid boss target; leveling = same-level/+1 mob target)
   const hitCapTarget = level >= 58 ? spec.hitCap : (spec.roleKey === 'caster' ? 4 : spec.roleKey === 'healer' ? 0 : 5);
@@ -712,13 +914,24 @@ export function computeStatOverview(equippedMap, config, talentMods) {
     armor: gear.arm + totalAgi * 2,
     hp: totalHp, mana: totalMana,
     meleeAp, rangedAp, spellPower, healingPower,
-    hit: totalHit, gearHit: +gear.hit.toFixed(2), racialHit, talentHit, hitCapTarget,
-    crit: totalCrit, gearCrit: +gear.crit.toFixed(2), racialCrit, talentCrit,
+    hit: totalHit, gearHit: +gear.hit.toFixed(2), setHit: +setHit.toFixed(2), racialHit, talentHit, hitCapTarget,
+    crit: totalCrit, gearCrit: +gear.crit.toFixed(2), setCrit: +setCrit.toFixed(2), racialCrit, talentCrit,
     exp: totalExp, expCapTarget,
     haste: totalHaste,
-    defense: totalDefense, dodge: totalDodge, parry: totalParry, block: totalBlock, bv: gear.bv,
+    defense: totalDefense, dodge: totalDodge, parry: totalParry,
+    hasShield,
+    block: passiveBlock,
+    activeBlock,
+    extraBlockPct: +extraBlockPct.toFixed(1),
+    bv: gear.bv,
+    effectiveBv,
     mp5: gear.mp5,
     mhDps: gear.mhDps, ohDps: gear.ohDps, rDps: gear.rDps,
+    procDps: +procDps.toFixed(1),
+    reflectDps: +reflectDps.toFixed(1),
+    mitigationDps: +mitigationDps.toFixed(1),
+    activeSets,
+    combatProfile,
     avgIlvl: gear.ilvlCount ? +(gear.ilvlSum / gear.ilvlCount).toFixed(1) : 0,
     avgConvenience: gear.convCount ? Math.round(gear.convSum / gear.convCount) : 0,
     totalPower: Math.round(gear.totalPower),

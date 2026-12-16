@@ -33,7 +33,7 @@ def build_preview(out_path):
     js = js.replace("</script>", "<\\/script>")
 
     embedded_entries = []
-    for name in ("items.json", "talents.json", "ah_prices.json"):
+    for name in ("items.json", "talents.json", "sets.json", "ah_prices.json"):
         fp = os.path.join(DIST, "data", name)
         if os.path.exists(fp):
             embedded_entries.append(f'        "/data/{name}": "{gzip_b64(fp)}"')

@@ -129,10 +129,22 @@ export function analyzeTalentModifiers(classId, specId, trees, alloc) {
     dodgePct: 0,
     parryPct: 0,
     blockPct: 0,
+    activeBlockPct: 0,
+    blockValueMult: 1,
     defense: 0,
     weaponOverride: null, // '2h' | 'dw' | 'dw_dagger' | '1h_shield' | null
     weightDeltas: {},
     synergies: [],
+    combat: {
+      extraAttackRate: 0,   // extra attacks per melee hit (e.g. Sword Spec, Reckoning)
+      hasteMult: 1,         // talent melee/spell speed multiplier (e.g. Flurry)
+      instantHitsPerSec: 0, // class/talent instant strikes per sec (e.g. Stormstrike, Crusader Strike)
+      holyShield: 0,
+      redoubt: 0,
+      shieldSpec: 0,
+      shieldsworn: 0,
+      unsealedWrath: 0,
+    },
   };
 
   if (!trees) return mods;
@@ -161,13 +173,33 @@ export function analyzeTalentModifiers(classId, specId, trees, alloc) {
       mods.critPct += cruelty.pts;
       mods.synergies.push(`Cruelty (+${cruelty.pts}% Crit)`);
     }
+    const flurry = getRankByName(/^Flurry$/i);
+    if (flurry.pts) {
+      mods.combat.hasteMult += flurry.pts * 0.04; // average uptime-weighted melee haste
+      mods.synergies.push(`Flurry (+${flurry.pts * 5}% Haste on crit)`);
+    }
+    const swordSpec = getRankByName(/Sword Specialization|Weaponmaster/i);
+    if (swordSpec.pts) {
+      mods.combat.extraAttackRate += swordSpec.pts * 0.01;
+      mods.synergies.push(`${swordSpec.tal.name} (+${swordSpec.pts}% Extra Attack)`);
+    }
     const twoH = getRankByName(/Two-Handed Weapon Specialization/i);
     const dwSpec = getRankByName(/Dual Wield Specialization/i);
-    const shieldSlam = getRankByName(/Shield Slam|Shield Specialization/i);
-    if (shieldSlam.pts && getTreePoints(alloc, 2) >= 15) {
+    const shieldSpec = getRankByName(/^Shield Specialization$/i);
+    const shieldSlam = getRankByName(/^Shield Slam$/i);
+    if (shieldSpec.pts) {
+      mods.blockPct += shieldSpec.pts;
+      mods.combat.shieldSpec = shieldSpec.pts;
+    }
+    if ((shieldSlam.pts || shieldSpec.pts) && getTreePoints(alloc, 2) >= 15) {
       mods.weaponOverride = '1h_shield';
-      mods.blockPct += shieldSlam.tal.name.includes('Specialization') ? shieldSlam.pts : 0;
-      mods.synergies.push('Shield Talents → 1H + Shield');
+      mods.activeBlockPct += 22; // Shield Block active uptime contribution
+      if (shieldSlam.pts) {
+        addWeight('bv', 1.4); // Shield Slam scales directly with Shield Block Value
+        mods.synergies.push('Shield Slam (Block Value → Threat & DPS)');
+      } else {
+        mods.synergies.push('Shield Talents → 1H + Shield');
+      }
     } else if (dwSpec.pts >= 2 && getTreePoints(alloc, 1) >= getTreePoints(alloc, 0)) {
       mods.weaponOverride = 'dw';
       mods.synergies.push('Dual Wield Spec → Dual 1H Weapons');
@@ -203,11 +235,50 @@ export function analyzeTalentModifiers(classId, specId, trees, alloc) {
       addWeight('int', champ.pts * 0.28);
       mods.synergies.push(`Champion of the Light (${pct}% Int → Spell Power)`);
     }
-    const holyShield = getRankByName(/Holy Shield|Shield Specialization|Redoubt/i);
+    const unw = getRankByName(/^Unsealed Wrath$/i);
+    if (unw.pts) {
+      mods.combat.unsealedWrath = 1;
+      mods.combat.instantHitsPerSec += 0.12;
+    }
+    const reck = getRankByName(/^Reckoning$/i);
+    if (reck.pts) {
+      mods.combat.extraAttackRate += reck.pts * 0.025;
+      mods.synergies.push(`Reckoning (Extra Attacks when struck)`);
+    }
+    const redoubt = getRankByName(/^Redoubt$/i);
+    if (redoubt.pts) {
+      mods.combat.redoubt = redoubt.pts;
+      const effRedoubt = Math.round(redoubt.pts * 2.4 * 10) / 10; // up to +12% effective avg block from +30% proc
+      mods.activeBlockPct += effRedoubt;
+      mods.synergies.push(`Redoubt (+${redoubt.pts * 6}% Block proc)`);
+    }
+    const pShieldSpec = getRankByName(/^Shield Specialization$/i);
+    if (pShieldSpec.pts) {
+      mods.combat.shieldSpec = pShieldSpec.pts;
+      mods.blockValueMult += pShieldSpec.pts * 0.15; // +15/30% Shield Block Value!
+      addWeight('bv', pShieldSpec.pts * 0.75);
+      mods.synergies.push(`Shield Spec (+${pShieldSpec.pts * 15}% Block Value)`);
+    }
+    const holyShield = getRankByName(/^Holy Shield$/i);
+    if (holyShield.pts) {
+      mods.combat.holyShield = holyShield.pts;
+      mods.activeBlockPct += 24; // +30% Block Chance during Holy Shield (~80% uptime)
+      addWeight('blk', 2.4);
+      addWeight('bv', 1.1);
+      mods.synergies.push('Holy Shield (+30% Block & Holy Reflect)');
+    }
+    const shieldsworn = getRankByName(/^Shieldsworn$/i);
+    if (shieldsworn.pts) {
+      mods.combat.shieldsworn = 1;
+      mods.blockPct += 4;
+      addWeight('bv', 1.0);
+      addWeight('blk', 1.8);
+      mods.synergies.push('Shieldsworn (Block Threat & Mitigation)');
+    }
     const twoH = getRankByName(/Two-Handed Weapon Specialization/i);
-    if (getTreePoints(alloc, 1) >= 15 && holyShield.pts) {
+    if (getTreePoints(alloc, 1) >= 15 && (holyShield.pts || pShieldSpec.pts || redoubt.pts)) {
       mods.weaponOverride = '1h_shield';
-      mods.synergies.push('Protection Talents → 1H + Shield');
+      if (!holyShield.pts) mods.synergies.push('Protection Talents → 1H + Shield');
     } else if (twoH.pts >= 2) {
       mods.weaponOverride = '2h';
       mods.synergies.push('2H Spec → Slow Two-Hander');
@@ -264,6 +335,11 @@ export function analyzeTalentModifiers(classId, specId, trees, alloc) {
       mods.critPct += malice.pts;
       mods.synergies.push(`Malice (+${malice.pts}% Crit)`);
     }
+    const swordSpec = getRankByName(/Sword Specialization/i);
+    if (swordSpec.pts) {
+      mods.combat.extraAttackRate += swordSpec.pts * 0.01;
+      mods.synergies.push(`Sword Spec (+${swordSpec.pts}% Extra Attack)`);
+    }
     const dagger = getRankByName(/Mutilate|Improved Backstab|Opportunity|Dagger Specialization/i);
     if (dagger.pts && (getTreePoints(alloc, 0) >= 15 || getTreePoints(alloc, 2) >= 15)) {
       mods.weaponOverride = 'dw_dagger';
@@ -312,6 +388,16 @@ export function analyzeTalentModifiers(classId, specId, trees, alloc) {
       mods.critPct += bonus;
       mods.synergies.push(`${cot.tal.name} (+${bonus}% Crit)`);
     }
+    const flurry = getRankByName(/^Flurry$/i);
+    if (flurry.pts) {
+      mods.combat.hasteMult += flurry.pts * 0.045;
+      mods.synergies.push(`Flurry (+${flurry.pts * 6}% Attack Speed)`);
+    }
+    const stormstrike = getRankByName(/^Stormstrike$/i);
+    if (stormstrike.pts) {
+      mods.combat.instantHitsPerSec += 0.12; // Stormstrike extra melee swing + Nature debuff
+      mods.synergies.push('Stormstrike + Windfury Extra Attacks');
+    }
     const md = getRankByName(/Mental Dexterity/i);
     if (md.pts) {
       addWeight('int', md.pts * 0.2);
@@ -320,7 +406,8 @@ export function analyzeTalentModifiers(classId, specId, trees, alloc) {
     const twoH = getRankByName(/Two-Handed Axes and Maces|Stormstrike/i);
     if (twoH.pts && getTreePoints(alloc, 1) >= 15) {
       mods.weaponOverride = '2h';
-      mods.synergies.push('Enhancement → Heavy 2H Weapon (No DW in Forever)');
+      mods.combat.extraAttackRate += 0.40; // Windfury Weapon (20% for 2 extra attacks!)
+      if (!stormstrike.pts) mods.synergies.push('Enhancement → Heavy 2H + Windfury');
     }
   }
 

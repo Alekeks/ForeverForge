@@ -557,17 +557,29 @@ FALLBACK_ARMOR_SLOT_ICONS = {
 }
 
 
-def load_item_icon_map():
+def load_item_db_extras():
+    """Load icon names and inherent shield Block Chance (stats[29]) & Block Value (stats[30])."""
     imap = {}
+    blk_map = {}
+    bv_map = {}
     for fn in ("classic_db.json", "forever_leftover_db.json", "forever_db.json"):
         fp = os.path.join(SCRATCH, fn)
         if not os.path.exists(fp):
             continue
         data = json.load(open(fp))
         for it in data.get("items", []):
-            if it.get("id") and it.get("icon"):
-                imap[it["id"]] = it["icon"].lower()
-    return imap
+            iid = it.get("id")
+            if not iid:
+                continue
+            if it.get("icon"):
+                imap[iid] = it["icon"].lower()
+            stats = it.get("stats") or []
+            if len(stats) > 30:
+                if stats[29]:
+                    blk_map[iid] = float(stats[29])
+                if stats[30]:
+                    bv_map[iid] = int(round(stats[30]))
+    return imap, blk_map, bv_map
 
 
 def fallback_item_icon(cls, sub, slot):
@@ -581,7 +593,16 @@ def build_items():
     items_raw = json.load(open(f"{SCRATCH}/items.json"))
     sources_raw = json.load(open(f"{SCRATCH}/item_sources.json"))
     quests_raw = json.load(open(f"{SCRATCH}/quests.json"))
-    icon_map = load_item_icon_map()
+    icon_map, db_blk_map, db_bv_map = load_item_db_extras()
+
+    # Load live item set membership from wowsims/forever tooltips.json
+    live_tt_path = os.path.join(SCRATCH, "talents_live", "tooltips.json")
+    item_to_set_id = {}
+    if os.path.exists(live_tt_path):
+        live_sets_raw = json.load(open(live_tt_path)).get("sets", {})
+        for sid, sdata in live_sets_raw.items():
+            for pid in sdata.get("p", []):
+                item_to_set_id[int(pid)] = str(sid)
 
     q_by_id = {q["id"]: q for q in quests_raw}
     src_by_item = defaultdict(list)
@@ -811,10 +832,13 @@ def build_items():
         haste_pct = round((it.get("haste") or 0) / 10.0, 2)
         dodge_pct = round((it.get("dodge") or 0) / 12.0, 2) or round(fx_stats.get("dodge", 0.0), 2)
         parry_pct = round((it.get("parry") or 0) / 15.0, 2) or round(fx_stats.get("parry", 0.0), 2)
-        block_pct = round((it.get("block") or 0) / 5.0, 2) or round(fx_stats.get("blk", 0.0), 2)
+        block_pct = max(
+            round((it.get("block") or 0) / 5.0, 2) or round(fx_stats.get("blk", 0.0), 2),
+            round(db_blk_map.get(iid, 0.0), 2),
+        )
 
         defense = (it.get("defense") or 0) or fx_stats.get("def", 0)
-        bv = (it.get("block_value") or 0) or fx_stats.get("bv", 0)
+        bv = max((it.get("block_value") or 0) or fx_stats.get("bv", 0), db_bv_map.get(iid, 0))
         ap = (it.get("attack_power") or 0) or fx_stats.get("ap", 0)
         rap = (it.get("ranged_attack_power") or 0) or fx_stats.get("rap", 0)
         fap = fx_stats.get("fap", 0)
@@ -840,6 +864,8 @@ def build_items():
             "bop": bop,
             "src": dedup_srcs,
         }
+        if iid in item_to_set_id:
+            rec["sid"] = item_to_set_id[iid]
         if it.get("is_unique"):
             rec["uniq"] = 1
         if it.get("level_hint"):
@@ -1414,7 +1440,128 @@ def build_ah_snapshot(compiled_items):
         print(f"WARNING: Could not refresh live US AH snapshot ({exc}); keeping existing {out_path} if present.")
 
 
+def parse_set_bonus_stats(desc):
+    """Extract normalized numeric stats from a WoW: Forever set bonus description."""
+    out = {}
+    if not desc:
+        return out
+    dl = desc.lower()
+
+    # Flat primary / combat stats
+    for rx, key in (
+        (r"\+(\d+)\s+strength", "str"),
+        (r"\+(\d+)\s+agility", "agi"),
+        (r"\+(\d+)\s+stamina", "sta"),
+        (r"\+(\d+)\s+intellect", "int"),
+        (r"\+(\d+)\s+spirit", "spi"),
+        (r"\+(\d+)\s+armor\b", "arm"),
+        (r"\+(\d+)\s+attack power(?!\s+against)", "ap"),
+        (r"\+(\d+)\s+ranged attack power", "rap"),
+        (r"increased defense \+(\d+)", "def"),
+        (r"restores (\d+) mana per 5 sec", "mp5"),
+        (r"\+(\d+)\s+all resistances", "res"),
+    ):
+        m = re.search(rx, dl)
+        if m:
+            out[key] = out.get(key, 0) + int(m.group(1))
+
+    # Situational AP (against Humanoids / Undead / Beasts / Demons — value at 35% average uptime)
+    m = re.search(r"\+(\d+)\s+attack power against", dl)
+    if m:
+        out["ap_sit"] = out.get("ap_sit", 0) + int(m.group(1))
+
+    # Spell Power / Healing / School Spell Damage
+    m = re.search(r"increases damage and healing done by magical spells and effects by up to (\d+)", dl)
+    if m:
+        out["sp"] = out.get("sp", 0) + int(m.group(1))
+    m = re.search(r"increases healing done by spells and effects by up to (\d+)", dl)
+    if m:
+        h = int(m.group(1))
+        out["heal"] = out.get("heal", 0) + h
+        out["sd"] = out.get("sd", 0) + round(h / 3)
+    for school, key in (
+        ("fire", "fsp"), ("frost", "frsp"), ("shadow", "ssp"),
+        ("nature", "nsp"), ("arcane", "asp"), ("holy", "hsp"),
+    ):
+        m = re.search(rf"increases damage done by {school} spells and effects by up to (\d+)", dl)
+        if m:
+            out[key] = out.get(key, 0) + int(m.group(1))
+
+    # Hit / Crit / Dodge / Parry / Block / Block Value / Haste / Expertise
+    m = re.search(r"chance to hit(?: with spells| with melee| with ranged)? by (\d+(?:\.\d+)?)%", dl)
+    if m:
+        out["hit"] = round(out.get("hit", 0.0) + float(m.group(1)), 2)
+    m = re.search(r"critical strike(?: with spells| with melee attacks| with ranged| with all)? by (\d+(?:\.\d+)?)%", dl)
+    if m:
+        out["crit"] = round(out.get("crit", 0.0) + float(m.group(1)), 2)
+    m = re.search(r"chance to dodge(?: an attack)? by (\d+(?:\.\d+)?)%", dl)
+    if m:
+        out["dodge"] = round(out.get("dodge", 0.0) + float(m.group(1)), 2)
+    m = re.search(r"chance to parry(?: an attack)? by (\d+(?:\.\d+)?)%", dl)
+    if m:
+        out["parry"] = round(out.get("parry", 0.0) + float(m.group(1)), 2)
+    m = re.search(r"chance to block(?: attacks with a shield)? by (\d+(?:\.\d+)?)%", dl)
+    if m:
+        out["blk"] = round(out.get("blk", 0.0) + float(m.group(1)), 2)
+    m = re.search(r"block value of your shield by (\d+)", dl)
+    if m:
+        out["bv"] = out.get("bv", 0) + int(m.group(1))
+    m = re.search(r"allows (\d+)% of your mana regeneration to continue while casting", dl)
+    if m:
+        out["mp5_cast"] = int(m.group(1))
+    # Weapon skill (+1 Daggers / Swords / Axes / Maces ≈ +0.4% hit & expertise value)
+    m = re.search(r"increased (?:daggers|swords|axes|maces|two-handed|bows|guns|crossbows) \+(\d+)", dl)
+    if m:
+        out["wsk"] = int(m.group(1))
+
+    return out
+
+
+def build_sets(compiled_items):
+    """Compile all live WoW: Forever item sets (>=2 pieces in items.json) to public/data/sets.json."""
+    live_tt_path = os.path.join(SCRATCH, "talents_live", "tooltips.json")
+    if not os.path.exists(live_tt_path):
+        print("WARNING: live tooltips.json not found; skipping sets.json")
+        return
+    tt = json.load(open(live_tt_path))
+    sets_raw = tt.get("sets", {})
+    spells = tt.get("spells", {})
+    our_by_id = {it["id"]: it for it in compiled_items}
+
+    out = {}
+    for sid, sdata in sets_raw.items():
+        live_pieces = [int(pid) for pid in sdata.get("p", []) if int(pid) in our_by_id]
+        if len(live_pieces) < 2:
+            continue
+        bonuses = []
+        for cnt, spid in sdata.get("b", []):
+            sp = spells.get(str(spid), {})
+            desc = render_tooltip_segments(sp.get("d"))
+            if not desc:
+                continue
+            stats = parse_set_bonus_stats(desc)
+            b_rec = {"c": int(cnt), "desc": desc}
+            if stats:
+                b_rec["s"] = stats
+            bonuses.append(b_rec)
+        if not bonuses:
+            continue
+        bonuses.sort(key=lambda x: x["c"])
+        out[str(sid)] = {
+            "name": sdata["n"],
+            "pieces": live_pieces,
+            "bonuses": bonuses,
+        }
+
+    out_path = os.path.join(OUT_DIR, "sets.json")
+    with open(out_path, "w") as f:
+        json.dump(out, f, separators=(",", ":"))
+    size_kb = os.path.getsize(out_path) / 1024
+    print(f"Wrote {len(out)} live item sets to {out_path} ({size_kb:.1f} KB)")
+
+
 if __name__ == "__main__":
     compiled_items = build_items()
+    build_sets(compiled_items)
     build_talents()
     build_ah_snapshot(compiled_items)
