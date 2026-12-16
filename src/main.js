@@ -21,6 +21,10 @@ import {
   formatCopperHtml, formatScanAge, getCachedHousePrices,
   fetchFactionAhPrices, getItemPricing, computeEquippedCostSummary,
 } from './engine/priceEngine.js';
+import {
+  defaultUpdaterState, formatBytes, fetchUpdaterStatus,
+  triggerUpdateCheck, triggerUpdateInstall, saveUpdaterConfig,
+} from './engine/updaterClient.js';
 
 // ============================================================================
 // Application State
@@ -50,6 +54,13 @@ const state = {
   ahBundled: null,
   ahEntry: null,
   ahLoading: false,
+
+  // Desktop self-updater state
+  updater: defaultUpdaterState(),
+  updaterModalOpen: false,
+  updaterBannerDismissed: false,
+  updaterBusy: false,
+  updaterError: '',
 
   gearPlan: null,
   equipped: {},
@@ -416,6 +427,425 @@ function showItemTooltip(ev, item, source) {
 }
 
 // ============================================================================
+// Desktop Auto-Updater UI (Topbar Pill, Banner, & Update Manager Modal)
+// ============================================================================
+let updaterPollTimer = null;
+
+function stopUpdaterPolling() {
+  if (updaterPollTimer) {
+    clearTimeout(updaterPollTimer);
+    updaterPollTimer = null;
+  }
+}
+
+function scheduleUpdaterPoll(delayMs = 300) {
+  stopUpdaterPolling();
+  updaterPollTimer = setTimeout(async () => {
+    updaterPollTimer = null;
+    const st = await fetchUpdaterStatus();
+    state.updater = st;
+    patchUpdaterUiInPlace();
+    if (st.desktopMode && (st.progress?.active || st.check?.status === 'checking' || st.progress?.phase === 'restarting')) {
+      scheduleUpdaterPoll(st.progress?.active ? 250 : 600);
+    }
+  }, delayMs);
+}
+
+async function initDesktopUpdater() {
+  const st = await fetchUpdaterStatus();
+  state.updater = st;
+  patchUpdaterUiInPlace();
+  if (!st.desktopMode) return;
+  // Wait briefly for main.go's background startup check to settle (or trigger if idle & autoCheck on)
+  if (st.check?.status === 'checking' || st.progress?.active) {
+    scheduleUpdaterPoll(500);
+  } else if (st.autoCheck && st.check?.status === 'idle') {
+    scheduleUpdaterPoll(1100);
+  }
+}
+
+function patchUpdaterUiInPlace() {
+  const pillSlot = document.getElementById('updater-pill-slot');
+  if (pillSlot) pillSlot.innerHTML = renderUpdaterPill();
+  const bannerSlot = document.getElementById('updater-banner-slot');
+  if (bannerSlot) bannerSlot.innerHTML = renderUpdaterBanner();
+  const modalSlot = document.getElementById('updater-modal-slot');
+  if (modalSlot) modalSlot.innerHTML = renderUpdaterModal();
+  bindUpdaterEvents();
+}
+
+function renderUpdaterPill() {
+  const u = state.updater;
+  const chk = u.check || {};
+  const prog = u.progress || {};
+  const ver = u.currentVersion || 'v1.3.0';
+
+  if (prog.active || prog.phase === 'restarting') {
+    const label = prog.phase === 'downloading'
+      ? `Updating ${prog.percent || 0}%`
+      : prog.phase === 'verifying'
+        ? 'Verifying…'
+        : prog.phase === 'restarting'
+          ? 'Restarting…'
+          : 'Installing…';
+    return `
+      <button type="button" class="ver-pill updating" id="btn-open-updater" title="View update progress">
+        <span class="ver-dot"></span>
+        <span>${label}</span>
+      </button>
+    `;
+  }
+  if (chk.status === 'update_available' && chk.latestVersion) {
+    return `
+      <button type="button" class="ver-pill has-update" id="btn-open-updater" title="New version ${esc(chk.latestVersion)} available — click to install">
+        <span class="ver-dot"></span>
+        <span>⬆ Update ${esc(chk.latestVersion)}</span>
+      </button>
+    `;
+  }
+  if (chk.status === 'checking' || state.updaterBusy) {
+    return `
+      <button type="button" class="ver-pill checking" id="btn-open-updater" title="Checking GitHub Releases for updates…">
+        <span class="ver-dot"></span>
+        <span>${esc(ver)} · Checking…</span>
+      </button>
+    `;
+  }
+  if (u.desktopMode && (chk.status === 'auth_required' || chk.status === 'auth_invalid')) {
+    return `
+      <button type="button" class="ver-pill needs-auth" id="btn-open-updater" title="Private GitHub repo — click to enable automatic one-click updates">
+        <span class="ver-dot"></span>
+        <span>${esc(ver)} · Updates</span>
+      </button>
+    `;
+  }
+  const okCls = chk.status === 'up_to_date' ? 'up-to-date' : '';
+  return `
+    <button type="button" class="ver-pill ${okCls}" id="btn-open-updater" title="${u.desktopMode ? 'Check for ForeverForge updates' : 'ForeverForge version & desktop updater info'}">
+      <span class="ver-dot"></span>
+      <span>${esc(ver)}</span>
+    </button>
+  `;
+}
+
+function renderUpdaterBanner() {
+  const u = state.updater;
+  if (!u.desktopMode) return '';
+  const chk = u.check || {};
+  const prog = u.progress || {};
+
+  if (prog.active || prog.phase === 'restarting') {
+    const dlStr = prog.totalBytes > 0
+      ? `${formatBytes(prog.downloadedBytes)} / ${formatBytes(prog.totalBytes)} (${prog.percent}%)`
+      : `${prog.percent || 0}%`;
+    return `
+      <div class="update-banner installing">
+        <div class="update-banner-left">
+          <span class="update-badge">UPDATING</span>
+          <strong>${esc(prog.message || 'Installing ForeverForge update…')}</strong>
+          ${prog.phase === 'downloading' ? `<span class="update-meta">${esc(dlStr)}</span>` : ''}
+        </div>
+        <div class="update-progress-track">
+          <div class="update-progress-fill" style="width:${Math.max(4, prog.percent || 0)}%"></div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (chk.status === 'update_available' && !state.updaterBannerDismissed) {
+    const sizeTxt = chk.assetSize ? ` (${formatBytes(chk.assetSize)})` : '';
+    return `
+      <div class="update-banner">
+        <div class="update-banner-left">
+          <span class="update-badge">NEW VERSION</span>
+          <span><strong>ForeverForge ${esc(chk.latestVersion)}</strong> is available${esc(sizeTxt)} — you are on ${esc(u.currentVersion)}.</span>
+        </div>
+        <div class="update-banner-actions">
+          <button type="button" class="btn btn-primary btn-xs" id="btn-banner-install">Download &amp; Install</button>
+          <button type="button" class="btn btn-secondary btn-xs" id="btn-banner-details">Details</button>
+          <button type="button" class="update-dismiss-btn" id="btn-banner-dismiss" title="Dismiss banner">✕</button>
+        </div>
+      </div>
+    `;
+  }
+
+  return '';
+}
+
+function renderUpdaterModal() {
+  if (!state.updaterModalOpen) return '';
+  const u = state.updater;
+  const chk = u.check || {};
+  const prog = u.progress || {};
+  const needsAuth = chk.status === 'auth_required' || chk.status === 'auth_invalid';
+
+  const tokenSourceLabel = u.tokenSource === 'saved'
+    ? 'Saved token (local config)'
+    : u.tokenSource === 'gh-cli'
+      ? 'Auto-detected via GitHub CLI (gh)'
+      : u.tokenSource === 'env'
+        ? 'Environment variable'
+        : 'None (public access only)';
+
+  let statusChip = `<span class="upd-status-chip">Ready</span>`;
+  if (prog.active || prog.phase === 'restarting') {
+    statusChip = `<span class="upd-status-chip installing">${esc(prog.phase)}</span>`;
+  } else if (chk.status === 'update_available') {
+    statusChip = `<span class="upd-status-chip avail">Update Available</span>`;
+  } else if (chk.status === 'up_to_date') {
+    statusChip = `<span class="upd-status-chip ok">✓ Up to Date</span>`;
+  } else if (chk.status === 'checking' || state.updaterBusy) {
+    statusChip = `<span class="upd-status-chip checking">Checking…</span>`;
+  } else if (needsAuth) {
+    statusChip = `<span class="upd-status-chip warn">Private Repo Auth Needed</span>`;
+  } else if (chk.status === 'error') {
+    statusChip = `<span class="upd-status-chip err">Check Failed</span>`;
+  }
+
+  return `
+    <div class="modal-backdrop" id="updater-modal-backdrop">
+      <div class="modal-panel" role="dialog" aria-label="ForeverForge Software Updates">
+        <div class="modal-head">
+          <div>
+            <h2>ForeverForge Updates</h2>
+            <div style="font-size:12px;color:var(--text-secondary)">Repository: <a href="${esc(u.repoUrl)}" target="_blank" rel="noopener">${esc(u.repo)} ↗</a></div>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-close-updater">Close ✕</button>
+        </div>
+
+        <div class="modal-body">
+          <div class="upd-version-row">
+            <div class="upd-ver-box">
+              <div class="upd-ver-lbl">Installed Version</div>
+              <div class="upd-ver-val">${esc(u.currentVersion)}</div>
+            </div>
+            <div class="upd-ver-box">
+              <div class="upd-ver-lbl">Latest Release</div>
+              <div class="upd-ver-val">${esc(chk.latestVersion || (u.desktopMode ? '—' : u.currentVersion))}</div>
+            </div>
+            <div class="upd-ver-box">
+              <div class="upd-ver-lbl">Status</div>
+              <div style="margin-top:3px">${statusChip}</div>
+            </div>
+          </div>
+
+          ${!u.desktopMode ? `
+            <div class="upd-notice">
+              <strong>Browser / Preview Mode:</strong> Automatic one-click downloading and self-replacing runs inside the Windows <code>ForeverForge.exe</code> desktop application. Download the latest release from GitHub to enable in-app auto-updates.
+            </div>
+          ` : `
+            ${chk.message ? `<div class="upd-message ${needsAuth ? 'warn' : chk.status === 'error' ? 'err' : ''}">${esc(chk.message)}</div>` : ''}
+            ${state.updaterError ? `<div class="upd-message err">${esc(state.updaterError)}</div>` : ''}
+            ${prog.phase === 'error' && prog.message ? `<div class="upd-message err">${esc(prog.message)}</div>` : ''}
+
+            ${(prog.active || prog.phase === 'restarting') ? `
+              <div class="upd-progress-card">
+                <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px">
+                  <strong>${esc(prog.message || 'Updating…')}</strong>
+                  <span style="font-family:var(--font-mono);color:var(--wow-yellow)">${prog.percent || 0}%</span>
+                </div>
+                <div class="update-progress-track" style="max-width:100%">
+                  <div class="update-progress-fill" style="width:${Math.max(4, prog.percent || 0)}%"></div>
+                </div>
+                ${prog.totalBytes > 0 ? `<div style="font-size:11px;color:var(--text-muted);margin-top:5px;font-family:var(--font-mono)">${formatBytes(prog.downloadedBytes)} / ${formatBytes(prog.totalBytes)}</div>` : ''}
+              </div>
+            ` : ''}
+
+            ${chk.status === 'update_available' && !prog.active ? `
+              <div class="upd-release-card">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+                  <strong style="color:var(--gold-bright)">${esc(chk.releaseName || `ForeverForge ${chk.latestVersion}`)}</strong>
+                  <span style="font-family:var(--font-mono);font-size:11px;color:var(--text-muted)">
+                    ${chk.assetSize ? formatBytes(chk.assetSize) : ''}${chk.hasChecksum ? ' · SHA-256 Verified' : ''}
+                  </span>
+                </div>
+                ${chk.releaseNotes ? `<pre class="upd-notes">${esc(chk.releaseNotes)}</pre>` : `<div style="font-size:12px;color:var(--text-secondary)">Ready to download, verify, replace <code>ForeverForge.exe</code>, and restart automatically.</div>`}
+                <div style="display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-modal-install">Download, Verify &amp; Restart</button>
+                  <a href="${esc(chk.releaseUrl || u.releasesUrl)}" target="_blank" rel="noopener" style="font-size:12px">View Release on GitHub ↗</a>
+                </div>
+              </div>
+            ` : ''}
+
+            <div class="upd-controls-row">
+              <label class="toggle-check">
+                <input type="checkbox" id="chk-auto-update" ${u.autoCheck ? 'checked' : ''} />
+                Automatically check for updates on launch
+              </label>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-modal-check" ${(state.updaterBusy || prog.active) ? 'disabled' : ''}>
+                ${(state.updaterBusy || chk.status === 'checking') ? 'Checking…' : '↻ Check for Updates Now'}
+              </button>
+            </div>
+
+            <details class="upd-auth-box" ${needsAuth ? 'open' : ''}>
+              <summary>
+                <span>Private GitHub Repository Access</span>
+                <span style="font-family:var(--font-mono);font-size:11px;color:${u.hasToken ? 'var(--wow-green)' : 'var(--text-muted)'}">${esc(tokenSourceLabel)}</span>
+              </summary>
+              <div class="upd-auth-body">
+                <p>Because <code>${esc(u.repo)}</code> is a private repository, GitHub requires read-only authentication to check and download releases automatically. You have three options:</p>
+                <ol>
+                  <li>Paste a Fine-Grained GitHub Token with <strong>Contents: Read</strong> access on <code>${esc(u.repo)}</code> below (saved locally only in <code>%APPDATA%\\ForeverForge\\config.json</code>), <strong>or</strong></li>
+                  <li>Run <code>gh auth login</code> on your PC (ForeverForge detects it automatically), <strong>or</strong></li>
+                  <li>Make <code>${esc(u.repo)}</code> public on GitHub for zero-token updates.</li>
+                </ol>
+                <div class="upd-token-form">
+                  <input type="password" id="input-gh-token" class="upd-token-input" placeholder="github_pat_... (stored locally on this PC only)" autocomplete="off" />
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-save-gh-token" ${state.updaterBusy ? 'disabled' : ''}>Save &amp; Check</button>
+                  ${u.tokenSource === 'saved' ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-clear-gh-token">Clear</button>` : ''}
+                </div>
+              </div>
+            </details>
+          `}
+
+          <div class="modal-foot">
+            <a href="${esc(u.releasesUrl)}" target="_blank" rel="noopener" style="font-size:12px">Open GitHub Releases ↗</a>
+            <span style="font-size:11px;color:var(--text-muted)">In-place atomic upgrade · SHA-256 verified</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function bindUpdaterEvents() {
+  const openBtn = document.getElementById('btn-open-updater');
+  if (openBtn) {
+    openBtn.addEventListener('click', () => {
+      state.updaterModalOpen = true;
+      state.updaterError = '';
+      patchUpdaterUiInPlace();
+    });
+  }
+
+  const bannerDetails = document.getElementById('btn-banner-details');
+  if (bannerDetails) {
+    bannerDetails.addEventListener('click', () => {
+      state.updaterModalOpen = true;
+      state.updaterError = '';
+      patchUpdaterUiInPlace();
+    });
+  }
+
+  const bannerDismiss = document.getElementById('btn-banner-dismiss');
+  if (bannerDismiss) {
+    bannerDismiss.addEventListener('click', () => {
+      state.updaterBannerDismissed = true;
+      patchUpdaterUiInPlace();
+    });
+  }
+
+  const startInstallHandler = async () => {
+    if (state.updaterBusy) return;
+    state.updaterError = '';
+    try {
+      const next = await triggerUpdateInstall();
+      state.updater = next;
+      patchUpdaterUiInPlace();
+      scheduleUpdaterPoll(250);
+    } catch (err) {
+      state.updaterError = err?.message || 'Could not start update';
+      patchUpdaterUiInPlace();
+    }
+  };
+
+  const bannerInstall = document.getElementById('btn-banner-install');
+  if (bannerInstall) bannerInstall.addEventListener('click', startInstallHandler);
+
+  const modalInstall = document.getElementById('btn-modal-install');
+  if (modalInstall) modalInstall.addEventListener('click', startInstallHandler);
+
+  const closeModal = () => {
+    state.updaterModalOpen = false;
+    state.updaterError = '';
+    patchUpdaterUiInPlace();
+  };
+
+  const closeBtn = document.getElementById('btn-close-updater');
+  if (closeBtn) closeBtn.addEventListener('click', closeModal);
+
+  const backdrop = document.getElementById('updater-modal-backdrop');
+  if (backdrop) {
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) closeModal();
+    });
+  }
+
+  const checkBtn = document.getElementById('btn-modal-check');
+  if (checkBtn) {
+    checkBtn.addEventListener('click', async () => {
+      state.updaterBusy = true;
+      state.updaterError = '';
+      state.updaterBannerDismissed = false;
+      patchUpdaterUiInPlace();
+      try {
+        state.updater = await triggerUpdateCheck();
+      } catch (err) {
+        state.updaterError = err?.message || 'Update check failed';
+      } finally {
+        state.updaterBusy = false;
+        patchUpdaterUiInPlace();
+      }
+    });
+  }
+
+  const autoChk = document.getElementById('chk-auto-update');
+  if (autoChk) {
+    autoChk.addEventListener('change', async (e) => {
+      try {
+        state.updater = await saveUpdaterConfig({ autoCheck: e.target.checked });
+        patchUpdaterUiInPlace();
+      } catch (err) {
+        state.updaterError = err?.message || 'Could not save auto-check preference';
+        patchUpdaterUiInPlace();
+      }
+    });
+  }
+
+  const saveTokBtn = document.getElementById('btn-save-gh-token');
+  if (saveTokBtn) {
+    saveTokBtn.addEventListener('click', async () => {
+      const inp = document.getElementById('input-gh-token');
+      const val = (inp?.value || '').trim();
+      if (!val) {
+        state.updaterError = 'Please paste a GitHub token first.';
+        patchUpdaterUiInPlace();
+        return;
+      }
+      state.updaterBusy = true;
+      state.updaterError = '';
+      state.updaterBannerDismissed = false;
+      patchUpdaterUiInPlace();
+      try {
+        state.updater = await saveUpdaterConfig({ githubToken: val });
+      } catch (err) {
+        state.updaterError = err?.message || 'Failed to save token';
+      } finally {
+        state.updaterBusy = false;
+        patchUpdaterUiInPlace();
+      }
+    });
+  }
+
+  const clearTokBtn = document.getElementById('btn-clear-gh-token');
+  if (clearTokBtn) {
+    clearTokBtn.addEventListener('click', async () => {
+      state.updaterBusy = true;
+      state.updaterError = '';
+      patchUpdaterUiInPlace();
+      try {
+        state.updater = await saveUpdaterConfig({ clearToken: true });
+      } catch (err) {
+        state.updaterError = err?.message || 'Failed to clear token';
+      } finally {
+        state.updaterBusy = false;
+        patchUpdaterUiInPlace();
+      }
+    });
+  }
+}
+
+// ============================================================================
 // Renderers
 // ============================================================================
 function renderTopbar() {
@@ -430,7 +860,10 @@ function renderTopbar() {
         <div class="brand">
           <div class="brand-mark">FF</div>
           <div>
-            <div class="brand-title">ForeverForge</div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <div class="brand-title">ForeverForge</div>
+              <span id="updater-pill-slot">${renderUpdaterPill()}</span>
+            </div>
             <div class="brand-sub">WoW: Forever · Build 1.60.1.71346 · ${state.items.length.toLocaleString()} live items</div>
           </div>
         </div>
@@ -1412,10 +1845,13 @@ function render() {
   root.innerHTML = `
     <div class="shell">
       ${renderTopbar()}
+      <div id="updater-banner-slot">${renderUpdaterBanner()}</div>
       ${state.step === 1 ? renderStep1Forge() : state.step === 2 ? renderStep2Talents() : renderStep3Foundry()}
     </div>
+    <div id="updater-modal-slot">${renderUpdaterModal()}</div>
   `;
   bindEvents();
+  bindUpdaterEvents();
   if (state.step === 2) {
     requestAnimationFrame(drawTalentArrows);
   }
@@ -1800,8 +2236,9 @@ async function boot() {
     state.loaded = true;
     resetTalentsToRecommended();
     render();
-    // Pre-warm live US faction AH prices in the background
+    // Pre-warm live US faction AH prices and desktop auto-updater in the background
     syncFactionAhPrices(false);
+    initDesktopUpdater();
   } catch (err) {
     const root = document.getElementById('app');
     root.innerHTML = `<div class="boot-screen"><div class="boot-title">Failed to Load Data</div><div class="boot-sub">${esc(err.message)}</div></div>`;

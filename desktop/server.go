@@ -18,14 +18,36 @@ import (
 var embeddedAssets embed.FS
 
 // startLocalServer launches a private loopback HTTP server (127.0.0.1:0)
-// serving the embedded ForeverForge web application and pre-compressed data.
+// serving the embedded ForeverForge web application, pre-compressed data,
+// and the local self-updater API (/api/updater/*).
 func startLocalServer() (string, func(), error) {
+	url, shutdown, _, err := startLocalServerWithUpdater(nil)
+	return url, shutdown, err
+}
+
+func startLocalServerWithUpdater(customUpdater *Updater) (string, func(), *Updater, error) {
 	subFS, err := fs.Sub(embeddedAssets, "assets")
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
+	}
+
+	var srv *http.Server
+	shutdown := func() {
+		if srv != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(ctx)
+		}
+	}
+
+	updater := customUpdater
+	if updater == nil {
+		updater = newUpdater(shutdown)
 	}
 
 	mux := http.NewServeMux()
+	updater.RegisterRoutes(mux)
+
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		cleanPath := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 		if cleanPath == "" || cleanPath == "." {
@@ -80,10 +102,10 @@ func startLocalServer() (string, func(), error) {
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 
-	srv := &http.Server{
+	srv = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
@@ -93,10 +115,5 @@ func startLocalServer() (string, func(), error) {
 	}()
 
 	url := "http://" + ln.Addr().String() + "/"
-	shutdown := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(ctx)
-	}
-	return url, shutdown, nil
+	return url, shutdown, updater, nil
 }
