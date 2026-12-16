@@ -658,8 +658,9 @@ export function computeStatOverview(equippedMap, config, talentMods) {
   const rawSpi = Math.round(base.spi * lvlScale) + gear.spi;
   const totalSpi = Math.round(rawSpi * (raceInfo.mods.spiritMult || 1));
 
-  // Derived Combat Stats (Classic/Forever formulas)
-  const baseHp = Math.round(base.hp * lvlScale) + totalSta * 10;
+  // Derived Combat Stats (WoW: Forever Dec 1 hotfix: 15 HP per Stamina above 20)
+  const staHp = Math.min(20, totalSta) + Math.max(0, totalSta - 20) * 15;
+  const baseHp = Math.round(base.hp * lvlScale) + staHp;
   const totalHp = Math.round(baseHp * (raceInfo.mods.hpMult || 1));
   const baseMana = base.mana > 0 ? Math.round(base.mana * lvlScale) + totalInt * 15 : 0;
   const totalMana = Math.round(baseMana * (raceInfo.mods.manaMult || 1));

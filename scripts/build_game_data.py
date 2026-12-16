@@ -938,73 +938,115 @@ def build_items():
     return compiled
 
 
-def patch_launch_talents(cls, trees):
-    """Apply confirmed Nov 2 WoW: Forever launch talent updates to Oct 28 tree definitions."""
-    if cls == "paladin":
-        for t in trees:
-            if t["name"] == "Retribution":
-                for tal in t["talents"]:
-                    if tal["name"] == "Twist of Light":
-                        tal["name"] = "Unsealed Wrath"
-                        tal["description"] = "Unleash your zeal, storing up to 3 copies of your active Seal for 15 sec so your melee attacks trigger stacked Seal effects."
-                        tal["ranks"] = [[]]
-    elif cls == "priest":
-        for t in trees:
-            if t["name"] == "Holy":
-                for tal in t["talents"]:
-                    if tal["name"] == "Binding Heal":
-                        tal["name"] = "Holy Binding"
-                        tal["description"] = "Casting Flash Heal on another friendly target also heals you for 50% of the amount healed."
-                        tal["ranks"] = [[]]
-    elif cls == "shaman":
-        for t in trees:
-            if t["name"] == "Elemental Combat":
-                t["name"] = "Elemental"
-                for tal in t["talents"]:
-                    if tal["name"] == "Lava Burst":
-                        tal["name"] = "Call of Thunder"
-                        tal["description"] = "Increases your critical strike chance with Lightning Bolt and Chain Lightning by 5%."
-                        tal["ranks"] = [[]]
-                    elif tal["name"] == "Elemental Mastery":
-                        tal["name"] = "Lightning Mastery"
-    elif cls == "druid":
-        for t in trees:
-            if t["name"] == "Feral Combat":
-                for tal in t["talents"]:
-                    if tal["name"] == "Berserk":
-                        tal["name"] = "Primal Bite / Shifting Power"
-                        tal["description"] = "Choose your Feral capstone: Primal Bite empowers Bear Form threat & maul damage, or Shifting Power restores Energy & boosts Cat Form bleeds."
-                        tal["ranks"] = [[]]
-    elif cls == "rogue":
-        for t in trees:
-            if t["name"] == "Subtlety":
-                for tal in t["talents"]:
-                    if tal["name"] == "Thousand Cuts":
-                        tal["name"] = "Death Mark"
-                        tal["description"] = "Finishing move that marks the target for death, amplifying your subsequent attacks and bleed damage per combo point."
-                        tal["ranks"] = [[]]
-    elif cls == "priest":
-        for t in trees:
-            if t["name"] == "Shadow Magic":
-                t["name"] = "Shadow"
-    # Clean tree display names
-    for t in trees:
-        if t["name"] == "Shadow Magic":
-            t["name"] = "Shadow"
-        elif t["name"] == "Elemental Combat":
-            t["name"] = "Elemental"
-    return trees
+def eval_tooltip_expr(node):
+    """Evaluate a wowsims/forever tooltips.json numeric/conditional AST node."""
+    if isinstance(node, (int, float)):
+        return float(node)
+    if not isinstance(node, dict):
+        return 0.0
+    if "fx" in node:
+        return float(node["fx"].get("b", 0))
+    if "v" in node and isinstance(node["v"], str):
+        v = node["v"]
+        if v in ("PL", "lvl", "level"):
+            return 60.0
+        if v == "mws":
+            return 2.6
+        return 0.0
+    if "o" in node:
+        op = node["o"]
+        args = [eval_tooltip_expr(a) for a in node.get("a", [])]
+        if op == "+" and len(args) >= 2:
+            return sum(args)
+        if op == "-" and len(args) >= 2:
+            return args[0] - args[1]
+        if op == "*" and len(args) >= 2:
+            r = 1.0
+            for x in args:
+                r *= x
+            return r
+        if op == "/" and len(args) >= 2:
+            return args[0] / args[1] if args[1] else 0.0
+        if op == "floor" and args:
+            return float(int(args[0] // 1))
+        if op == "ceil" and args:
+            import math
+            return float(math.ceil(args[0]))
+        if op == "round" and args:
+            return float(round(args[0]))
+        if op == "min" and args:
+            return min(args)
+        if op == "max" and args:
+            return max(args)
+        if op == ">=" and len(args) >= 2:
+            return 1.0 if args[0] >= args[1] else 0.0
+        if op == ">" and len(args) >= 2:
+            return 1.0 if args[0] > args[1] else 0.0
+        if op == "<=" and len(args) >= 2:
+            return 1.0 if args[0] <= args[1] else 0.0
+        if op == "<" and len(args) >= 2:
+            return 1.0 if args[0] < args[1] else 0.0
+        if op == "==" and len(args) >= 2:
+            return 1.0 if args[0] == args[1] else 0.0
+    return 0.0
+
+
+def render_tooltip_segments(segs):
+    """Render wowsims/forever tooltip segments array into clean human-readable text."""
+    if not segs:
+        return ""
+    out = []
+    for p in segs:
+        if isinstance(p, str):
+            out.append(p)
+        elif isinstance(p, dict):
+            if "if" in p:
+                cond = eval_tooltip_expr(p["if"])
+                out.append(render_tooltip_segments(p["y"] if cond else p["n"]))
+            elif "n" in p:
+                val = eval_tooltip_expr(p["n"])
+                if p.get("abs"):
+                    val = abs(val)
+                prec = int(p.get("p", 0))
+                if prec <= 0:
+                    s = str(int(round(val)))
+                else:
+                    s = f"{val:.{prec}f}"
+                    if p.get("t"):
+                        s = s.rstrip("0").rstrip(".")
+                out.append(s)
+    return "".join(out).strip()
+
+
+def fix_known_client_tooltip_bugs(cls, name, rank_idx, text):
+    """Patch 3 confirmed Blizzard client 1.60.1.71427 tooltip display bugs with official hotfix values."""
+    if cls == "warrior" and name == "Enrage":
+        crit_pct = (rank_idx + 1) * 5
+        text = text.replace(
+            "a 100% chance to deal 0% increased Physical damage",
+            f"a 100% chance to deal {crit_pct}% increased Physical damage",
+        )
+    elif cls == "shaman" and name == "Maelstrom Weapon":
+        text = text.replace(
+            "you have a 0% chance (based on weapon speed)",
+            "you have a chance (based on weapon speed)",
+        )
+    elif cls == "druid" and name == "Shifting Power":
+        text = text.replace(
+            "Instantly convert 0 Mana into 0 Energy.",
+            "Instantly convert 55% of base Mana into 40 Energy (8 sec cooldown, Cat Form).",
+        )
+    return text
 
 
 def decode_wowsims_talents(trees, talent_str):
-    """Decode wowsims talent string (e.g. '20305113002-050520035151010051') into { 'treeIdx-row-col': rank }."""
+    """Decode wowsims talent string (e.g. '30303213102-050530035122100231') into { 'treeIdx-row-col': rank }."""
     parts = talent_str.split("-")
     alloc = {}
     for ti, tree in enumerate(trees):
         if ti >= len(parts):
             continue
         p = parts[ti]
-        # wowsims orders talents in the JSON array order
         for idx, ch in enumerate(p):
             if idx >= len(tree["talents"]):
                 break
@@ -1021,13 +1063,11 @@ def build_valid_allocation_from_targets(trees, target_alloc):
     Takes a target allocation dict and returns a valid leveling order list of 'ti-row-col' clicks
     respecting row gates (5 pts/row) and prerequisites, capped at 51 points.
     """
-    # Map (ti, row, col) -> tal
     by_coord = {}
     for ti, tree in enumerate(trees):
         for tal in tree["talents"]:
             by_coord[(ti, tal["location"]["rowIdx"], tal["location"]["colIdx"])] = tal
 
-    # Determine primary tree (most target points) so leveling prioritizes the main spec tree first!
     tree_totals = [0, 0, 0]
     for k, pts in target_alloc.items():
         ti = int(k.split("-")[0])
@@ -1055,12 +1095,10 @@ def build_valid_allocation_from_targets(trees, target_alloc):
                 return False
         return True
 
-    # Greedy topological fill: primary tree row-by-row, then secondary trees
     for ti in tree_order:
         changed = True
         while changed and len(order) < 51:
             changed = False
-            # Pick lowest row with remaining desired points that can be added
             candidates = []
             for k, want in target_alloc.items():
                 kti, kr, kc = map(int, k.split("-"))
@@ -1076,13 +1114,11 @@ def build_valid_allocation_from_targets(trees, target_alloc):
                 order.append(k)
                 changed = True
             else:
-                # If a higher-row desired talent is blocked by row gate, add filler in lower rows
                 has_unspent = any(
                     int(k.split("-")[0]) == ti and current[k] < want
                     for k, want in target_alloc.items()
                 )
                 if has_unspent:
-                    # find lowest row addable talent in this tree
                     fillers = []
                     for (kti, kr, kc), tal in by_coord.items():
                         if kti == ti and can_add(ti, kr, kc):
@@ -1095,7 +1131,6 @@ def build_valid_allocation_from_targets(trees, target_alloc):
                         order.append(fk)
                         changed = True
 
-    # Ensure full 51-point budget at level 60 by topping up valid nodes in preferred trees
     while len(order) < 51:
         added = False
         for ti in tree_order:
@@ -1117,18 +1152,16 @@ def build_valid_allocation_from_targets(trees, target_alloc):
     return order
 
 
-def make_healer_target(trees, primary_ti, secondary_ti, primary_pts=34, secondary_pts=17):
+def make_healer_target(trees, primary_ti, secondary_ti, primary_pts=36, secondary_pts=15):
     """Build an authentic healer allocation cleanly hitting key healing talents + 31pt capstone."""
     alloc = {}
     for ti, budget in [(primary_ti, primary_pts), (secondary_ti, secondary_pts)]:
         spent = 0
-        # Sort talents by row asc, prefer 1-pt milestones & non-damage/healing talents
         tals = sorted(trees[ti]["talents"], key=lambda x: (x["location"]["rowIdx"], x["location"]["colIdx"]))
         for row in range(7):
             if spent >= budget:
                 break
             row_tals = [t for t in tals if t["location"]["rowIdx"] == row]
-            # Put 1-pt milestones first on rows 2,3,4,6
             row_tals.sort(key=lambda t: (0 if t["maxPoints"] == 1 else 1, t["location"]["colIdx"]))
             for t in row_tals:
                 if spent >= budget:
@@ -1137,7 +1170,6 @@ def make_healer_target(trees, primary_ti, secondary_ti, primary_pts=34, secondar
                     break
                 k = f"{ti}-{t['location']['rowIdx']}-{t['location']['colIdx']}"
                 add = min(t["maxPoints"], budget - spent)
-                # Ensure we spend enough to unlock next row without wasting all points in row 0-1
                 if row < 6 and budget >= 31:
                     need_for_next = (row + 1) * 5
                     if spent >= need_for_next and t["maxPoints"] > 1 and spent + add > need_for_next + 2:
@@ -1148,135 +1180,128 @@ def make_healer_target(trees, primary_ti, secondary_ti, primary_pts=34, secondar
 
 
 def build_talents():
-    prof = json.load(open(f"{SCRATCH}/forever_input_profiles.json"))
-    sim_strings = {}
-    for r in prof["Results"]:
-        b = r["Build"]
-        ts = r["BaselinePlayer"].get("talentsString", "")
-        if b not in sim_strings and ts:
-            sim_strings[b] = ts
+    """
+    Compiles all 9 WoW: Forever classes (27 trees, 467 live talents) directly from
+    live build 1.60.1.71427 + Dec 15/16 hotfix push 115073 (wowsims/forever)
+    with exact Blizzard icons, per-rank tooltips, and verified 51-pt spec presets.
+    """
+    live_dir = os.path.join(SCRATCH, "talents_live")
+    tooltips = json.load(open(os.path.join(live_dir, "tooltips.json")))["spells"]
 
-    # Map our 28 specs to their class and sim build key (or healer recipe)
-    SPEC_BUILD_MAP = {
+    # Verified live Dec 15/16, 2026 WoW: Forever 51-point spec presets (from wowsims/forever)
+    LIVE_SPEC_PRESETS = {
         "warrior": {
-            "arms": ("sim", "Arms"),
-            "fury": ("sim", "Fury"),
-            "protection": ("sim", "Protection Warrior"),
+            "arms": ("str", "30303213132215201-05050005012-1"),
+            "fury": ("str", "30303213102-050530035122100231"),
+            "protection": ("str", "05-05050005-150531120300001351"),
         },
         "paladin": {
-            "holy": ("healer", 0, 1, 34, 17),
-            "protection": ("sim", "Protection Paladin"),
-            "retribution": ("sim", "Retribution"),
+            "holy": ("str", "55320015022101251-503020005001"),
+            "protection": ("str", "-05302102313501531-50233000201"),
+            "retribution": ("str", "050050002-503-05233011201301351"),
         },
         "hunter": {
-            "beast_mastery": ("sim", "Beast Mastery"),
-            "marksmanship": ("sim", "Marksmanship"),
-            "survival": ("sim", "Survival"),
+            "beast_mastery": ("str", "5320001505101251-00530502014"),
+            "marksmanship": ("str", "502-0053552501520051-5"),
+            "survival": ("str", "3-00510503113-52225303000021004"),
         },
         "rogue": {
-            "assassination": ("sim", "Mutilate"),
-            "combat": ("sim", "Combat"),
-            "subtlety": ("sim", "Subtlety"),
+            "assassination": ("str", "00530311231251031-32030302020103-001"),
+            "combat": ("str", "00530320201-3200132202012321551"),
+            "subtlety": ("str", "00530301-320003-025210231321101151"),
         },
         "priest": {
-            "discipline": ("healer", 0, 1, 31, 20),
-            "holy": ("healer", 1, 0, 33, 18),
-            "shadow": ("sim", "Shadow"),
+            "discipline": ("str", "005005031330011531-335020030301"),
+            "holy": ("str", "00500502103-33505003030121531"),
+            "shadow": ("str", "00530200103-3-50042201251312051"),
         },
         "shaman": {
-            "elemental": ("sim", "Elemental"),
-            "enhancement": ("sim", "Enhancement"),
-            "restoration": ("healer", 2, 0, 36, 15),
+            "elemental": ("str", "4500331023101351-05500001-053"),
+            "enhancement": ("str", "053303102-055030110051212151-01"),
+            "restoration": ("str", "--5533523315513151"),
         },
         "mage": {
-            "arcane": ("sim", "Arcane"),
-            "fire": ("sim", "Fire"),
-            "frost": ("sim", "Frost"),
+            "arcane": ("str", "050205223101311531-5500003-003"),
+            "fire": ("str", "0502052001001-55500001230133031-003"),
+            "frost": ("str", "203205-5-053500011121331251"),
         },
         "warlock": {
-            "affliction": ("sim", "Affliction"),
-            "demonology": ("sim", "Demonic Pact"),
-            "destruction": ("sim", "Destruction"),
+            "affliction": ("str", "25500020135201351-0050203001-05"),
+            "demonology": ("str", "011-0005003231220301351-0550005003"),
+            "destruction": ("str", "2550002013--0050355103101351"),
         },
         "druid": {
-            "balance": ("sim", "Balance"),
-            "feral_cat": ("sim", "Feral"),
-            "feral_bear": ("sim", "Bear"),
-            "restoration": ("healer", 2, 0, 36, 15),
+            "balance": ("str", "5532220115001321--5553"),
+            "feral_cat": ("str", "050021-53200032123012125001-055"),
+            "feral_bear": ("str", "-50230332123110125511-055"),
+            "restoration": ("str", "05302001--0553025153113051"),
         },
-    }
-
-    TALENT_ICON_FALLBACKS = {
-        "Nature's Splendor": "spell_nature_natureguardian",
-        "Rapid Killing": "ability_hunter_rapidkilling",
-        "Sniper Shot": "ability_hunter_snipershot",
-        "Predator's Edge": "ability_hunter_raptorstrike",
-        "Survivalist's Discipline": "ability_hunter_survivalist",
-        "Strider Kick": "ability_kick",
-        "Lacerating Strikes": "ability_gouge",
-        "Heating Up": "ability_mage_hotstreak",
-        "Sacred Duty": "spell_holy_divineintervention",
-        "Templar's Bulwark": "spell_holy_avengersshield",
-        "Iron Creed": "spell_holy_devotion",
-        "Holy Conduit": "spell_holy_innerfire",
-        "Sacred Arbiter": "spell_holy_crusaderstrike",
-        "Unsealed Wrath": "spell_holy_sealofwrath",
-        "Twist of Light": "spell_holy_sealofwrath",
-        "Power in Light": "spell_holy_powerinfusion",
-        "Holy Binding": "spell_holy_blindingheal",
-        "Devouring Contagion": "spell_shadow_blackplague",
-        "Riptide": "spell_nature_riptide",
-        "Call of Thunder": "spell_nature_callstorm",
-        "Demonic Aegis": "spell_shadow_ragingscream",
-        "Decimation": "spell_fire_fireball02",
-        "Demonic Pact": "spell_shadow_demonicpact",
-        "Improved Tactical Mastery": "spell_nature_enchantarmor",
-        "Weaponmaster": "inv_sword_27",
-        "Blood Craze": "spell_shadow_summonimp",
-        "Vanguard": "ability_warrior_charge",
-        "Primal Bite / Shifting Power": "ability_druid_ferociousbite",
-        "Death Mark": "ability_rogue_shadowstrikes",
     }
 
     out = {}
+    total_talents = 0
     for cls in ["warrior", "paladin", "hunter", "rogue", "priest", "shaman", "mage", "warlock", "druid"]:
-        raw_trees = json.load(open(f"{SCRATCH}/talents/{cls}.json"))
-        trees = patch_launch_talents(cls, raw_trees)
+        raw_trees = json.load(open(os.path.join(live_dir, f"{cls}.json")))
 
         clean_trees = []
-        for t in trees:
+        for t in raw_trees:
+            tname = t["name"]
+            if tname == "Shadow Magic":
+                tname = "Shadow"
+            elif tname == "Elemental Combat":
+                tname = "Elemental"
+
             ctals = []
             for tal in t["talents"]:
-                icon_name = (tal.get("icon") or TALENT_ICON_FALLBACKS.get(tal["name"]) or "inv_misc_questionmark").lower()
+                sid = str(tal["spellId"])
+                sp = tooltips.get(sid) or {}
+                name = tal.get("fancyName") or sp.get("n") or tal["fieldName"]
+                icon_name = (sp.get("i") or "inv_misc_questionmark").lower()
+                max_pts = int(tal["maxPoints"])
+
+                x_ranks = sp.get("x") or []
+                if x_ranks:
+                    rdescs = [
+                        fix_known_client_tooltip_bugs(cls, name, i, render_tooltip_segments(r))
+                        for i, r in enumerate(x_ranks[:max_pts])
+                    ]
+                else:
+                    single = fix_known_client_tooltip_bugs(cls, name, 0, render_tooltip_segments(sp.get("d")))
+                    rdescs = [single] if single else []
+
+                desc = rdescs[0] if rdescs else ""
                 entry = {
                     "id": tal["fieldName"],
-                    "name": tal["name"],
+                    "sid": int(tal["spellId"]),
+                    "name": name,
                     "ic": icon_name,
                     "r": tal["location"]["rowIdx"],
                     "c": tal["location"]["colIdx"],
-                    "max": tal["maxPoints"],
-                    "desc": tal["description"],
-                    "ranks": tal.get("ranks", []),
+                    "max": max_pts,
+                    "desc": desc,
                 }
+                if len(rdescs) > 1:
+                    entry["rdescs"] = rdescs
                 if tal.get("prereqLocation"):
                     entry["pre"] = [tal["prereqLocation"]["rowIdx"], tal["prereqLocation"]["colIdx"]]
                 ctals.append(entry)
+                total_talents += 1
+
             clean_trees.append({
-                "name": t["name"],
+                "name": tname,
                 "bg": t.get("backgroundUrl") or "",
                 "talents": ctals,
             })
 
         presets = {}
-        for spec_id, cfg in SPEC_BUILD_MAP[cls].items():
-            if cfg[0] == "sim":
-                tstr = sim_strings.get(cfg[1], "")
-                target = decode_wowsims_talents(trees, tstr)
-                order = build_valid_allocation_from_targets(trees, target)
+        for spec_id, cfg in LIVE_SPEC_PRESETS[cls].items():
+            if cfg[0] == "str":
+                target = decode_wowsims_talents(raw_trees, cfg[1])
+                order = build_valid_allocation_from_targets(raw_trees, target)
             else:
                 _, pti, sti, ppts, spts = cfg
-                target = make_healer_target(trees, pti, sti, ppts, spts)
-                order = build_valid_allocation_from_targets(trees, target)
+                target = make_healer_target(raw_trees, pti, sti, ppts, spts)
+                order = build_valid_allocation_from_targets(raw_trees, target)
             presets[spec_id] = order
 
         out[cls] = {"trees": clean_trees, "presets": presets}
@@ -1285,9 +1310,8 @@ def build_talents():
     with open(out_path, "w") as f:
         json.dump(out, f, separators=(",", ":"))
     size_kb = os.path.getsize(out_path) / 1024
-    print(f"Wrote 9 class talent trees & 28 spec leveling presets to {out_path} ({size_kb:.1f} KB)")
+    print(f"Wrote 9 live class talent trees ({total_talents} talents) & 28 spec presets to {out_path} ({size_kb:.1f} KB)")
 
-    # Print verification of preset point totals
     for cls, data in out.items():
         summary = ", ".join(f"{sid}={len(ord_)}pts" for sid, ord_ in data["presets"].items())
         print(f"  {cls:10s}: {summary}")

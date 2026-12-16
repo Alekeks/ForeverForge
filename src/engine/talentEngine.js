@@ -100,6 +100,11 @@ export function canRemoveTalent(trees, alloc, treeIdx, tal) {
 }
 
 export function formatTalentDesc(tal, rank) {
+  if (!tal) return '';
+  if (Array.isArray(tal.rdescs) && tal.rdescs.length > 0) {
+    const idx = Math.max(0, Math.min((rank || 1) - 1, tal.rdescs.length - 1));
+    return tal.rdescs[idx] || tal.desc || '';
+  }
   if (!tal.desc) return '';
   const idx = Math.max(0, Math.min((rank || 1) - 1, (tal.ranks?.length || 1) - 1));
   const vals = tal.ranks?.[idx] || [];
@@ -249,6 +254,11 @@ export function analyzeTalentModifiers(classId, specId, trees, alloc) {
       mods.hitPct += prec.pts;
       mods.synergies.push(`Precision (+${prec.pts}% Hit)`);
     }
+    const wexp = getRankByName(/^Weapon Expertise$/i);
+    if (wexp.pts) {
+      const expBonus = wexp.pts >= 2 ? 5 : 3;
+      mods.synergies.push(`Weapon Expertise (+${expBonus}% Expertise)`);
+    }
     const malice = getRankByName(/^Malice$/i);
     if (malice.pts) {
       mods.critPct += malice.pts;
@@ -285,11 +295,16 @@ export function analyzeTalentModifiers(classId, specId, trees, alloc) {
 
   // --- SHAMAN ---
   if (classId === 'shaman') {
-    const prec = getRankByName(/Precision|Nature's Guidance/i);
+    const prec = getRankByName(/Tidal Focus|Nature's Guidance|^Precision$/i);
     if (prec.pts) {
-      const bonus = prec.tal.name.includes('Guidance') ? prec.pts : prec.pts * 2;
+      const bonus = prec.tal.name === 'Precision' ? prec.pts * 2 : prec.pts;
       mods.hitPct += bonus;
       mods.synergies.push(`${prec.tal.name} (+${bonus}% Hit)`);
+    }
+    const mw = getRankByName(/^Maelstrom Weapon$/i);
+    if (mw.pts) {
+      const spellHit = [0, 1, 3, 5, 7, 9][Math.min(5, mw.pts)] || 0;
+      mods.synergies.push(`Maelstrom Weapon (+${spellHit}% Spell Hit)`);
     }
     const cot = getRankByName(/Call of Thunder|Tidal Mastery|Thundering Strikes/i);
     if (cot.pts) {
@@ -311,10 +326,10 @@ export function analyzeTalentModifiers(classId, specId, trees, alloc) {
 
   // --- MAGE ---
   if (classId === 'mage') {
-    const ep = getRankByName(/Elemental Precision/i);
+    const ep = getRankByName(/^Precision$|Elemental Precision/i);
     if (ep.pts) {
       mods.hitPct += ep.pts * 2;
-      mods.synergies.push(`Elemental Precision (+${ep.pts * 2}% Hit)`);
+      mods.synergies.push(`${ep.tal.name} (+${ep.pts * 2}% Spell Hit)`);
     }
     const cm = getRankByName(/Critical Mass|Arcane Instability/i);
     if (cm.pts) {

@@ -864,7 +864,7 @@ function renderTopbar() {
               <div class="brand-title">ForeverForge</div>
               <span id="updater-pill-slot">${renderUpdaterPill()}</span>
             </div>
-            <div class="brand-sub">WoW: Forever · Build 1.60.1.71346 · ${state.items.length.toLocaleString()} live items</div>
+            <div class="brand-sub">WoW: Forever · Build 1.60.1.71427 (Dec 15 Hotfixes) · ${state.items.length.toLocaleString()} live items</div>
           </div>
         </div>
 

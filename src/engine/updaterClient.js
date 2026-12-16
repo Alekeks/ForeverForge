@@ -4,7 +4,7 @@
 // ForeverForge.exe, and degrades cleanly in standalone web/preview mode.
 // ============================================================================
 
-export const APP_VERSION = 'v1.3.0';
+export const APP_VERSION = 'v1.3.1';
 export const REPO_SLUG = 'Alekeks/ForeverForge';
 export const RELEASES_URL = `https://github.com/${REPO_SLUG}/releases`;
 
