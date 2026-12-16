@@ -9,7 +9,7 @@ import {
   formatTalentDesc, analyzeTalentModifiers,
 } from './engine/talentEngine.js';
 import {
-  GEAR_SLOTS, QUALITY_META, getConvenienceMeta, formatSourceLine,
+  GEAR_SLOTS, QUALITY_META, CRAFTING_PROFESSIONS, getConvenienceMeta, formatSourceLine,
   generateGearPlan, computeStatOverview, buildAcquisitionRoadmap,
 } from './engine/gearEngine.js';
 import {
@@ -48,6 +48,8 @@ const state = {
   includeDungeons: true,
   includeRaids: true,
   includePvp: false,
+  // Enabled crafting professions for BoP & profession-required gear (no 2-profession cap!)
+  enabledProfessions: new Set(),
 
   // Faction Auction House tracker (defaults to US PvE, auto-synced to character faction)
   ahRegion: 'us',
@@ -167,6 +169,16 @@ function resetTalentsToRecommended() {
   state.talentsCustomized = false;
 }
 
+function syncTalentsForLevel(level) {
+  const budget = getMaxTalentPoints(level);
+  if (!state.talentsCustomized) {
+    resetTalentsToRecommended();
+  } else if (getTotalPoints(state.talentAlloc) > budget) {
+    // If the user dragged level below their custom spent points, rescale cleanly to recommended
+    resetTalentsToRecommended();
+  }
+}
+
 function runGearGeneration(preserveOverrides = false) {
   const ct = state.talents[state.classId];
   const tmods = analyzeTalentModifiers(state.classId, state.specId, ct?.trees, state.talentAlloc);
@@ -179,6 +191,7 @@ function runGearGeneration(preserveOverrides = false) {
     includeRaids: state.includeRaids,
     includePvp: state.includePvp,
     convenienceBias: state.convenienceBias,
+    enabledProfessions: state.enabledProfessions,
   }, tmods, state.sets);
 
   state.gearPlan = plan;
@@ -473,6 +486,7 @@ function showItemTooltip(ev, item, source, effectEval = null) {
     ` : ''}
     ${whiteStats.map((l) => `<div class="tt-wow-white">${esc(l)}</div>`).join('')}
     ${item.req ? `<div class="tt-wow-white" style="margin-top:3px">Requires Level ${item.req}</div>` : ''}
+    ${item.rp ? `<div class="tt-wow-white">Requires ${esc(item.rp)}</div>` : ''}
     ${greenEquips.map((l) => `<div class="tt-wow-green">${esc(l)}</div>`).join('')}
     ${effectBlock}
     ${setBlock}
@@ -940,10 +954,17 @@ function renderTopbar() {
           </button>
         </nav>
 
-        <div class="char-pill">
-          ${renderWowIcon(CLASS_ICONS[state.classId], { size: 26, borderColor: cls.color, alt: cls.name, fallbackLabel: cls.name })}
-          <span class="char-pill-lvl" id="topbar-char-lvl">Lv ${state.level}</span>
-          <span>${esc(race.name)} <strong style="color:${cls.color}">${esc(spec.name)} ${esc(cls.name)}</strong></span>
+        <div class="char-pill-group">
+          <div class="char-pill">
+            ${renderWowIcon(CLASS_ICONS[state.classId], { size: 26, borderColor: cls.color, alt: cls.name, fallbackLabel: cls.name })}
+            <span class="char-pill-lvl" id="topbar-char-lvl">Lv ${state.level}</span>
+            <span class="char-pill-name">${esc(race.name)} <strong style="color:${cls.color}">${esc(spec.name)} ${esc(cls.name)}</strong></span>
+          </div>
+          <div class="global-level-ctrl" title="Drag to change character level on any screen (1–60)">
+            <label class="global-level-lbl" for="global-level-slider">Level</label>
+            <input id="global-level-slider" class="range-input range-compact" type="range" min="1" max="60" step="1" value="${state.level}" aria-label="Character Level" />
+            <span class="global-level-val" id="global-level-val">${state.level}</span>
+          </div>
         </div>
       </div>
     </header>
@@ -1112,7 +1133,7 @@ function renderStep1Forge() {
   `;
 }
 
-function renderStep2Talents() {
+function renderStep2TalentsContent() {
   const cls = CLASSES[state.classId];
   const spec = getSpec(state.classId, state.specId);
   const ct = state.talents[state.classId];
@@ -1234,6 +1255,10 @@ function renderStep2Talents() {
       </button>
     </div>
   `;
+}
+
+function renderStep2Talents() {
+  return `<div id="talents-live-region">${renderStep2TalentsContent()}</div>`;
 }
 
 function drawTalentArrows() {
@@ -1912,6 +1937,45 @@ function renderFoundryLiveContent() {
   `;
 }
 
+function renderProfessionFilterBar() {
+  const activeCount = state.enabledProfessions.size;
+  const totalCount = CRAFTING_PROFESSIONS.length;
+
+  return `
+    <div class="prof-filter-bar">
+      <div class="prof-filter-head">
+        <div class="prof-filter-title">
+          <strong>Professions</strong>
+          <span class="prof-filter-hint">BoP &amp; profession-required gear · toggle any (no 2-prof limit)</span>
+        </div>
+        <div class="prof-filter-actions">
+          <span class="prof-count-pill">${activeCount} / ${totalCount}</span>
+          <button type="button" class="btn btn-secondary btn-xs" id="btn-prof-all" ${activeCount === totalCount ? 'disabled' : ''}>All</button>
+          <button type="button" class="btn btn-secondary btn-xs" id="btn-prof-none" ${activeCount === 0 ? 'disabled' : ''}>None</button>
+        </div>
+      </div>
+      <div class="prof-chip-list">
+        ${CRAFTING_PROFESSIONS.map((p) => {
+          const active = state.enabledProfessions.has(p.id);
+          return `
+            <button
+              type="button"
+              class="prof-chip ${active ? 'active' : ''}"
+              data-toggle-prof="${p.id}"
+              aria-pressed="${active ? 'true' : 'false'}"
+              title="${active ? `Showing ${p.label} BoP & profession-required gear (click to hide)` : `Hiding ${p.label} BoP & profession-required gear (click to include)`}"
+            >
+              ${renderWowIcon(p.icon, { size: 18, borderColor: active ? '#f2cf78' : '#4a5060', alt: p.label, fallbackLabel: p.label })}
+              <span>${esc(p.label)}</span>
+              <span class="prof-check">${active ? '✓' : '+'}</span>
+            </button>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `;
+}
+
 function renderStep3Foundry() {
   if (!state.gearPlan) runGearGeneration(false);
   const cls = CLASSES[state.classId];
@@ -1921,8 +1985,8 @@ function renderStep3Foundry() {
   return `
     <div class="page-head">
       <div>
-        <h1>Character &amp; Gear Path — Lv ${state.level} ${esc(race.name)} <span style="color:${cls.color}">${esc(spec.name)} ${esc(cls.name)}</span></h1>
-        <p>Evaluated <strong>${state.gearPlan.eligibleCount.toLocaleString()}</strong> equippable, ${race.factionName}-accessible items obtainable at Level ${state.level}. Tracking set bonuses, weapon procs, shield block/reflect, and <strong id="step3-market-label">${esc(getActiveMarketLabel())}</strong> Auction House prices.</p>
+        <h1>Character &amp; Gear Path — <span id="step3-title-lvl">Lv ${state.level}</span> ${esc(race.name)} <span style="color:${cls.color}">${esc(spec.name)} ${esc(cls.name)}</span></h1>
+        <p>Evaluated <strong id="step3-eligible-count">${state.gearPlan.eligibleCount.toLocaleString()}</strong> equippable, ${race.factionName}-accessible items obtainable at <span id="step3-sub-lvl">Level ${state.level}</span>. Tracking set bonuses, weapon procs, shield block/reflect, and <strong id="step3-market-label">${esc(getActiveMarketLabel())}</strong> Auction House prices.</p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn btn-secondary btn-sm" data-nav-step="2">← Edit Talents</button>
@@ -1943,7 +2007,7 @@ function renderStep3Foundry() {
           5-Man Dungeons &amp; Reals
         </label>
 
-        <label class="toggle-check" style="${state.level < 58 ? 'opacity:0.45' : ''}" title="${state.level < 58 ? 'Unlocks at level 58–60' : 'Barrow Deeps (10p), Hyjal Summit (20p), Onyxia (40p)'}">
+        <label class="toggle-check" id="chk-raids-label" style="${state.level < 58 ? 'opacity:0.45' : ''}" title="${state.level < 58 ? 'Unlocks at level 58–60' : 'Barrow Deeps (10p), Hyjal Summit (20p), Onyxia (40p)'}">
           <input type="checkbox" id="chk-raids" ${state.includeRaids && state.level >= 58 ? 'checked' : ''} ${state.level < 58 ? 'disabled' : ''} />
           Phase 1 Raids
         </label>
@@ -1959,6 +2023,10 @@ function renderStep3Foundry() {
         <button class="subtab-btn ${state.foundryTab === 'roadmap' ? 'active' : ''}" data-foundry-tab="roadmap">Acquisition Roadmap</button>
         <button class="subtab-btn ${state.foundryTab === 'guide' ? 'active' : ''}" data-foundry-tab="guide">Forever Meta Guide</button>
       </div>
+    </div>
+
+    <div id="prof-filter-bar-slot">
+      ${renderProfessionFilterBar()}
     </div>
 
     <div id="ah-market-bar-slot">
@@ -2103,9 +2171,70 @@ function bindAhMarketBarEvents() {
   }
 }
 
-function bindEvents() {
-  // Topbar step navigation
-  document.querySelectorAll('[data-nav-step]').forEach((btn) => {
+function refreshStep3FoundryInPlace() {
+  state.inspectedSlot = null;
+  hideTooltip();
+  runGearGeneration(false);
+  const eligEl = document.getElementById('step3-eligible-count');
+  if (eligEl && state.gearPlan) eligEl.textContent = state.gearPlan.eligibleCount.toLocaleString();
+  const region = document.getElementById('foundry-live-region');
+  if (region) {
+    region.innerHTML = renderFoundryLiveContent();
+    bindFoundryLiveEvents();
+  }
+}
+
+function bindProfessionFilterEvents() {
+  const slot = document.getElementById('prof-filter-bar-slot');
+  if (!slot) return;
+
+  const repatchBarAndGear = () => {
+    slot.innerHTML = renderProfessionFilterBar();
+    bindProfessionFilterEvents();
+    refreshStep3FoundryInPlace();
+  };
+
+  slot.querySelectorAll('[data-toggle-prof]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pid = btn.dataset.toggleProf;
+      if (state.enabledProfessions.has(pid)) state.enabledProfessions.delete(pid);
+      else state.enabledProfessions.add(pid);
+      repatchBarAndGear();
+    });
+  });
+
+  const btnAll = slot.querySelector('#btn-prof-all');
+  if (btnAll) {
+    btnAll.addEventListener('click', () => {
+      for (const p of CRAFTING_PROFESSIONS) state.enabledProfessions.add(p.id);
+      repatchBarAndGear();
+    });
+  }
+
+  const btnNone = slot.querySelector('#btn-prof-none');
+  if (btnNone) {
+    btnNone.addEventListener('click', () => {
+      state.enabledProfessions.clear();
+      repatchBarAndGear();
+    });
+  }
+}
+
+function bindStep2TalentEvents() {
+  const region = document.getElementById('talents-live-region');
+  if (!region) return;
+  const ct = state.talents[state.classId];
+  const trees = ct.trees;
+  const budget = getMaxTalentPoints(state.level);
+
+  const repatchTalentsInPlace = () => {
+    hideTooltip();
+    region.innerHTML = renderStep2TalentsContent();
+    bindStep2TalentEvents();
+    requestAnimationFrame(drawTalentArrows);
+  };
+
+  region.querySelectorAll('[data-nav-step]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const target = Number(btn.dataset.navStep);
       if (target === 3) runGearGeneration(false);
@@ -2116,6 +2245,168 @@ function bindEvents() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     });
   });
+
+  region.querySelectorAll('.tal-node').forEach((node) => {
+    const ti = Number(node.dataset.talTree);
+    const r = Number(node.dataset.talR);
+    const c = Number(node.dataset.talC);
+    const tal = trees[ti].talents.find((t) => t.r === r && t.c === c);
+    if (!tal) return;
+
+    node.addEventListener('mouseenter', (ev) => showTalentTooltip(ev, ti, tal));
+    node.addEventListener('mousemove', positionTooltip);
+    node.addEventListener('mouseleave', hideTooltip);
+
+    node.addEventListener('click', (ev) => {
+      if (ev.target.closest('.tal-minus')) return;
+      if (canAddTalent(trees, state.talentAlloc, ti, tal, budget)) {
+        const k = talentKey(ti, r, c);
+        state.talentAlloc[k] = (state.talentAlloc[k] || 0) + 1;
+        state.talentsCustomized = true;
+        repatchTalentsInPlace();
+      }
+    });
+
+    node.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      if (canRemoveTalent(trees, state.talentAlloc, ti, tal)) {
+        const k = talentKey(ti, r, c);
+        state.talentAlloc[k] = Math.max(0, (state.talentAlloc[k] || 0) - 1);
+        state.talentsCustomized = true;
+        repatchTalentsInPlace();
+      }
+    });
+  });
+
+  region.querySelectorAll('[data-tal-minus]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const [ti, r, c] = btn.dataset.talMinus.split('-').map(Number);
+      const tal = trees[ti].talents.find((t) => t.r === r && t.c === c);
+      if (tal && canRemoveTalent(trees, state.talentAlloc, ti, tal)) {
+        const k = talentKey(ti, r, c);
+        state.talentAlloc[k] = Math.max(0, (state.talentAlloc[k] || 0) - 1);
+        state.talentsCustomized = true;
+        repatchTalentsInPlace();
+      }
+    });
+  });
+
+  const btnRestore = region.querySelector('#btn-restore-talents');
+  if (btnRestore) btnRestore.addEventListener('click', () => { resetTalentsToRecommended(); repatchTalentsInPlace(); });
+
+  const btnClear = region.querySelector('#btn-clear-talents');
+  if (btnClear) btnClear.addEventListener('click', () => { state.talentAlloc = {}; state.talentsCustomized = true; repatchTalentsInPlace(); });
+
+  ['btn-submit-talents', 'btn-submit-talents-bottom'].forEach((id) => {
+    const el = region.querySelector(`#${id}`);
+    if (el) el.addEventListener('click', () => {
+      runGearGeneration(false);
+      state.step = 3;
+      state.inspectedSlot = null;
+      render();
+      syncFactionAhPrices(false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  });
+}
+
+function bindEvents() {
+  // Topbar step navigation
+  document.querySelectorAll('.topbar [data-nav-step], .page-head [data-nav-step]').forEach((btn) => {
+    if (btn.closest('#talents-live-region')) return;
+    btn.addEventListener('click', () => {
+      const target = Number(btn.dataset.navStep);
+      if (target === 3) runGearGeneration(false);
+      state.step = target;
+      state.inspectedSlot = null;
+      render();
+      if (target === 3) syncFactionAhPrices(false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  });
+
+  // Unified Smooth Continuous Level Slider Handler (works across ALL 3 screens without ever unmounting sliders!)
+  let globalLevelRaf = null;
+  const applyLevelChangeLive = (val, source = 'global') => {
+    state.level = val;
+    syncTalentsForLevel(val);
+    state.gearPlan = null;
+
+    // 1. Always update persistent Topbar readouts + keep both sliders in sync
+    const pillLvl = document.getElementById('topbar-char-lvl');
+    if (pillLvl) pillLvl.textContent = `Lv ${val}`;
+    const globVal = document.getElementById('global-level-val');
+    if (globVal) globVal.textContent = String(val);
+    if (source !== 'global') {
+      const gSlider = document.getElementById('global-level-slider');
+      if (gSlider && Number(gSlider.value) !== val) gSlider.value = String(val);
+    }
+
+    // 2. Step 1 (Character Forge) in-place DOM updates
+    if (state.step === 1) {
+      if (source !== 'step1') {
+        const s1Slider = document.getElementById('level-slider');
+        if (s1Slider && Number(s1Slider.value) !== val) s1Slider.value = String(val);
+      }
+      const big = document.getElementById('level-big-readout');
+      if (big) big.textContent = `Lv ${val}`;
+      const unlocks = document.getElementById('level-unlocks-readout');
+      if (unlocks) unlocks.textContent = getLevelUnlockSummary(state.classId, val);
+      const cta = document.getElementById('btn-to-talents');
+      if (cta) cta.textContent = `Configure Talents (${getMaxTalentPoints(val)} pts) →`;
+      document.querySelectorAll('[data-pick-level]').forEach((chip) => {
+        chip.classList.toggle('active', Number(chip.dataset.pickLevel) === val);
+      });
+      return;
+    }
+
+    // 3. Step 2 (Talent Architect) live RAF repatch of #talents-live-region
+    if (state.step === 2) {
+      if (globalLevelRaf) cancelAnimationFrame(globalLevelRaf);
+      globalLevelRaf = requestAnimationFrame(() => {
+        globalLevelRaf = null;
+        const region = document.getElementById('talents-live-region');
+        if (region) {
+          hideTooltip();
+          region.innerHTML = renderStep2TalentsContent();
+          bindStep2TalentEvents();
+          drawTalentArrows();
+        }
+      });
+      return;
+    }
+
+    // 4. Step 3 (Character & Gear Foundry) live RAF repatch of #foundry-live-region + header
+    if (state.step === 3) {
+      const hLvl = document.getElementById('step3-title-lvl');
+      if (hLvl) hLvl.textContent = `Lv ${val}`;
+      const subLvl = document.getElementById('step3-sub-lvl');
+      if (subLvl) subLvl.textContent = `Level ${val}`;
+      const chkRaids = document.getElementById('chk-raids');
+      const chkRaidsLbl = document.getElementById('chk-raids-label');
+      if (chkRaids) {
+        chkRaids.disabled = val < 58;
+        chkRaids.checked = state.includeRaids && val >= 58;
+      }
+      if (chkRaidsLbl) {
+        chkRaidsLbl.style.opacity = val < 58 ? '0.45' : '';
+        chkRaidsLbl.title = val < 58 ? 'Unlocks at level 58–60' : 'Barrow Deeps (10p), Hyjal Summit (20p), Onyxia (40p)';
+      }
+
+      if (globalLevelRaf) cancelAnimationFrame(globalLevelRaf);
+      globalLevelRaf = requestAnimationFrame(() => {
+        globalLevelRaf = null;
+        refreshStep3FoundryInPlace();
+      });
+    }
+  };
+
+  const globalLvlSlider = document.getElementById('global-level-slider');
+  if (globalLvlSlider) {
+    globalLvlSlider.addEventListener('input', (e) => applyLevelChangeLive(Number(e.target.value), 'global'));
+    globalLvlSlider.addEventListener('change', (e) => applyLevelChangeLive(Number(e.target.value), 'global'));
+  }
 
   // Step 1 controls
   document.querySelectorAll('[data-pick-class]').forEach((btn) => {
@@ -2155,47 +2446,17 @@ function bindEvents() {
     });
   });
 
-  // Smooth continuous dragging for Level Slider (updates DOM in-place without destroying the slider!)
+  // Smooth continuous dragging for Step 1 Level Slider (synced with global level slider!)
   const lvlSlider = document.getElementById('level-slider');
   if (lvlSlider) {
-    const syncLevelDomInPlace = (val) => {
-      state.level = val;
-      resetTalentsToRecommended();
-      state.gearPlan = null;
-      const big = document.getElementById('level-big-readout');
-      if (big) big.textContent = `Lv ${val}`;
-      const pillLvl = document.getElementById('topbar-char-lvl');
-      if (pillLvl) pillLvl.textContent = `Lv ${val}`;
-      const unlocks = document.getElementById('level-unlocks-readout');
-      if (unlocks) unlocks.textContent = getLevelUnlockSummary(state.classId, val);
-      const cta = document.getElementById('btn-to-talents');
-      if (cta) cta.textContent = `Configure Talents (${getMaxTalentPoints(val)} pts) →`;
-      document.querySelectorAll('[data-pick-level]').forEach((chip) => {
-        chip.classList.toggle('active', Number(chip.dataset.pickLevel) === val);
-      });
-    };
-
-    lvlSlider.addEventListener('input', (e) => {
-      syncLevelDomInPlace(Number(e.target.value));
-    });
-    lvlSlider.addEventListener('change', (e) => {
-      syncLevelDomInPlace(Number(e.target.value));
-    });
+    lvlSlider.addEventListener('input', (e) => applyLevelChangeLive(Number(e.target.value), 'step1'));
+    lvlSlider.addEventListener('change', (e) => applyLevelChangeLive(Number(e.target.value), 'step1'));
   }
 
   document.querySelectorAll('[data-pick-level]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const val = Number(btn.dataset.pickLevel);
-      state.level = val;
-      resetTalentsToRecommended();
-      state.gearPlan = null;
-      const slider = document.getElementById('level-slider');
-      if (slider) {
-        slider.value = String(val);
-        slider.dispatchEvent(new Event('input'));
-      } else {
-        render();
-      }
+      applyLevelChangeLive(val, 'chip');
     });
   });
 
@@ -2210,73 +2471,7 @@ function bindEvents() {
 
   // Step 2 talent interactions
   if (state.step === 2) {
-    const ct = state.talents[state.classId];
-    const trees = ct.trees;
-    const budget = getMaxTalentPoints(state.level);
-
-    document.querySelectorAll('.tal-node').forEach((node) => {
-      const ti = Number(node.dataset.talTree);
-      const r = Number(node.dataset.talR);
-      const c = Number(node.dataset.talC);
-      const tal = trees[ti].talents.find((t) => t.r === r && t.c === c);
-      if (!tal) return;
-
-      node.addEventListener('mouseenter', (ev) => showTalentTooltip(ev, ti, tal));
-      node.addEventListener('mousemove', positionTooltip);
-      node.addEventListener('mouseleave', hideTooltip);
-
-      node.addEventListener('click', (ev) => {
-        if (ev.target.closest('.tal-minus')) return;
-        if (canAddTalent(trees, state.talentAlloc, ti, tal, budget)) {
-          const k = talentKey(ti, r, c);
-          state.talentAlloc[k] = (state.talentAlloc[k] || 0) + 1;
-          state.talentsCustomized = true;
-          render();
-        }
-      });
-
-      node.addEventListener('contextmenu', (ev) => {
-        ev.preventDefault();
-        if (canRemoveTalent(trees, state.talentAlloc, ti, tal)) {
-          const k = talentKey(ti, r, c);
-          state.talentAlloc[k] = Math.max(0, (state.talentAlloc[k] || 0) - 1);
-          state.talentsCustomized = true;
-          render();
-        }
-      });
-    });
-
-    document.querySelectorAll('[data-tal-minus]').forEach((btn) => {
-      btn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const [ti, r, c] = btn.dataset.talMinus.split('-').map(Number);
-        const tal = trees[ti].talents.find((t) => t.r === r && t.c === c);
-        if (tal && canRemoveTalent(trees, state.talentAlloc, ti, tal)) {
-          const k = talentKey(ti, r, c);
-          state.talentAlloc[k] = Math.max(0, (state.talentAlloc[k] || 0) - 1);
-          state.talentsCustomized = true;
-          render();
-        }
-      });
-    });
-
-    const btnRestore = document.getElementById('btn-restore-talents');
-    if (btnRestore) btnRestore.addEventListener('click', () => { resetTalentsToRecommended(); render(); });
-
-    const btnClear = document.getElementById('btn-clear-talents');
-    if (btnClear) btnClear.addEventListener('click', () => { state.talentAlloc = {}; state.talentsCustomized = true; render(); });
-
-    ['btn-submit-talents', 'btn-submit-talents-bottom'].forEach((id) => {
-      const el = document.getElementById(id);
-      if (el) el.addEventListener('click', () => {
-        runGearGeneration(false);
-        state.step = 3;
-        state.inspectedSlot = null;
-        render();
-        syncFactionAhPrices(false);
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      });
-    });
+    bindStep2TalentEvents();
   }
 
   // Step 3 Gear Foundry controls
@@ -2292,35 +2487,21 @@ function bindEvents() {
         if (rafId) cancelAnimationFrame(rafId);
         rafId = requestAnimationFrame(() => {
           rafId = null;
-          runGearGeneration(false);
-          const region = document.getElementById('foundry-live-region');
-          if (region) {
-            region.innerHTML = renderFoundryLiveContent();
-            bindFoundryLiveEvents();
-          }
+          refreshStep3FoundryInPlace();
         });
       };
       biasSlider.addEventListener('input', (e) => updateBiasLive(Number(e.target.value)));
       biasSlider.addEventListener('change', (e) => updateBiasLive(Number(e.target.value)));
     }
 
-    const refreshFoundryRegion = () => {
-      runGearGeneration(false);
-      const region = document.getElementById('foundry-live-region');
-      if (region) {
-        region.innerHTML = renderFoundryLiveContent();
-        bindFoundryLiveEvents();
-      }
-    };
-
     const chkD = document.getElementById('chk-dungeons');
-    if (chkD) chkD.addEventListener('change', (e) => { state.includeDungeons = e.target.checked; refreshFoundryRegion(); });
+    if (chkD) chkD.addEventListener('change', (e) => { state.includeDungeons = e.target.checked; refreshStep3FoundryInPlace(); });
 
     const chkR = document.getElementById('chk-raids');
-    if (chkR) chkR.addEventListener('change', (e) => { state.includeRaids = e.target.checked; refreshFoundryRegion(); });
+    if (chkR) chkR.addEventListener('change', (e) => { state.includeRaids = e.target.checked; refreshStep3FoundryInPlace(); });
 
     const chkP = document.getElementById('chk-pvp');
-    if (chkP) chkP.addEventListener('change', (e) => { state.includePvp = e.target.checked; refreshFoundryRegion(); });
+    if (chkP) chkP.addEventListener('change', (e) => { state.includePvp = e.target.checked; refreshStep3FoundryInPlace(); });
 
     document.querySelectorAll('[data-foundry-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2336,6 +2517,7 @@ function bindEvents() {
       });
     });
 
+    bindProfessionFilterEvents();
     bindAhMarketBarEvents();
     bindFoundryLiveEvents();
   }

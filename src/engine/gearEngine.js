@@ -78,11 +78,25 @@ export function formatSourceLine(src) {
   return parts.join(' · ');
 }
 
-export function isItemEquippable(item, classId, level) {
+export const CRAFTING_PROFESSIONS = [
+  { id: 'Blacksmithing', label: 'Blacksmithing', icon: 'trade_blacksmithing' },
+  { id: 'Leatherworking', label: 'Leatherworking', icon: 'inv_misc_armorkit_17' },
+  { id: 'Tailoring', label: 'Tailoring', icon: 'trade_tailoring' },
+  { id: 'Engineering', label: 'Engineering', icon: 'trade_engineering' },
+  { id: 'Enchanting', label: 'Enchanting', icon: 'trade_engraving' },
+  { id: 'Alchemy', label: 'Alchemy', icon: 'trade_alchemy' },
+];
+
+export function isItemEquippable(item, classId, level, enabledProfessions = null) {
   const clsInfo = CLASSES[classId];
   if (!clsInfo) return false;
   if ((item.req || 0) > level) return false;
   if (item.cmask !== -1 && item.cmask !== 0 && (item.cmask & clsInfo.bit) === 0) return false;
+
+  // Hide profession-locked equipment (e.g., Force Reactive Disk, Engineering goggles/trinkets) unless toggled on
+  if (item.rp && enabledProfessions && !enabledProfessions.has(item.rp)) {
+    return false;
+  }
 
   if (item.cls === 'Armor') {
     const reqArmorLvl = clsInfo.armor[item.sub];
@@ -101,10 +115,13 @@ export function isItemEquippable(item, classId, level) {
 }
 
 /**
- * Returns the best (most convenient) eligible source for this character's faction, class, level, and content filters.
- * Returns null if the item cannot normally be acquired at this level/faction/content setting.
+ * Returns the best (most convenient) eligible source for this character's faction, class, level, and content/profession filters.
+ * Returns null if the item cannot normally be acquired at this level/faction/content/profession setting.
  */
-export function getBestEligibleSource(item, { classId, faction, level, includeDungeons, includeRaids, includePvp = false }) {
+export function getBestEligibleSource(
+  item,
+  { classId, faction, level, includeDungeons, includeRaids, includePvp = false, enabledProfessions = null }
+) {
   const className = CLASSES[classId].name;
   let best = null;
   let bestConv = -1;
@@ -123,6 +140,11 @@ export function getBestEligibleSource(item, { classId, faction, level, includeDu
     if (isPvp && !includePvp) continue;
     if (isDungeon && !includeDungeons) continue;
     if (s.k === 'reals' && level < 58) continue;
+
+    // Hide BoP crafted equipment for professions the user has not selected
+    if (s.k === 'crafted' && item.bop && enabledProfessions && !enabledProfessions.has(s.n)) {
+      continue;
+    }
 
     // Realistic Level Acquirability Check
     const minLvl = s.ml || item.req || item.lh || 1;
@@ -550,7 +572,15 @@ function optimizeSetBonuses(slotPlans, slotPools, setsData, combatProfile, weigh
  * weapon procs, shield block/reflect effects, and multi-slot set bonus optimization.
  */
 export function generateGearPlan(allItems, config, talentMods, setsData = {}) {
-  const { classId, specId, raceId, level, includeDungeons, includeRaids, includePvp = false, convenienceBias = 0.35 } = config;
+  const {
+    classId, specId, raceId, level,
+    includeDungeons, includeRaids, includePvp = false,
+    convenienceBias = 0.35,
+    enabledProfessions = null,
+  } = config;
+  const profSet = enabledProfessions
+    ? (enabledProfessions instanceof Set ? enabledProfessions : new Set(enabledProfessions))
+    : null;
   const clsInfo = CLASSES[classId];
   const raceInfo = RACES[raceId];
   const spec = getSpec(classId, specId);
@@ -569,8 +599,10 @@ export function generateGearPlan(allItems, config, talentMods, setsData = {}) {
   // Step 1: Filter ENTIRE ~8,241 item pool to strictly eligible & acquirable items
   const eligible = [];
   for (const item of allItems) {
-    if (!isItemEquippable(item, classId, level)) continue;
-    const bestSrc = getBestEligibleSource(item, { classId, faction, level, includeDungeons, includeRaids, includePvp });
+    if (!isItemEquippable(item, classId, level, profSet)) continue;
+    const bestSrc = getBestEligibleSource(item, {
+      classId, faction, level, includeDungeons, includeRaids, includePvp, enabledProfessions: profSet,
+    });
     if (!bestSrc) continue;
     eligible.push({ item, source: bestSrc });
   }

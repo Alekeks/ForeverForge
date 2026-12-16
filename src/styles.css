@@ -2271,6 +2271,144 @@ a:hover { text-decoration: underline; }
   margin-bottom: 3px;
 }
 
+/* ============================================================================
+   Global Topbar Level Slider (Accessible Across All 3 Screens)
+   ============================================================================ */
+.char-pill-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.global-level-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 11px;
+  border-radius: 7px;
+  background: linear-gradient(180deg, rgba(28, 33, 44, 0.94), rgba(14, 17, 24, 0.95));
+  border: 1px solid rgba(206, 167, 86, 0.36);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.global-level-lbl {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--gold);
+  user-select: none;
+}
+.range-input.range-compact {
+  width: 118px;
+  height: 7px;
+}
+.range-input.range-compact::-webkit-slider-thumb {
+  width: 17px;
+  height: 17px;
+}
+.range-input.range-compact::-moz-range-thumb {
+  width: 17px;
+  height: 17px;
+}
+.global-level-val {
+  min-width: 22px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--wow-yellow);
+}
+
+/* ============================================================================
+   Crafting Professions Toggle Bar (Step 3 Gear Generator)
+   ============================================================================ */
+.prof-filter-bar {
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border-radius: 9px;
+  background: linear-gradient(180deg, rgba(20, 24, 33, 0.94), rgba(13, 16, 22, 0.96));
+  border: 1px solid rgba(206, 167, 86, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.prof-filter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.prof-filter-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.prof-filter-title strong {
+  color: var(--gold-bright);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-size: 11px;
+}
+.prof-filter-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.prof-filter-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.prof-count-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-muted);
+}
+.prof-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.prof-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px 5px 6px;
+  border-radius: 6px;
+  background: rgba(14, 18, 25, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease, transform 0.1s ease;
+}
+.prof-chip:hover {
+  border-color: rgba(212, 166, 74, 0.5);
+  color: var(--text-primary);
+}
+.prof-chip.active {
+  background: linear-gradient(180deg, rgba(212, 166, 74, 0.2), rgba(46, 201, 93, 0.12));
+  border-color: rgba(242, 207, 120, 0.7);
+  color: var(--wow-yellow);
+  box-shadow: 0 0 0 1px rgba(242, 207, 120, 0.2);
+}
+.prof-check {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.prof-chip.active .prof-check {
+  color: #7ef29a;
+}
+
 /* Responsive */
 @media (max-width: 1180px) {
   .forge-grid { grid-template-columns: 1fr; }

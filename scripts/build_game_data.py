@@ -557,15 +557,29 @@ FALLBACK_ARMOR_SLOT_ICONS = {
 }
 
 
+PROF_ID_TO_NAME = {
+    1: "Alchemy",
+    2: "Blacksmithing",
+    3: "Enchanting",
+    4: "Engineering",
+    8: "Leatherworking",
+    11: "Tailoring",
+}
+
+
 def load_item_db_extras():
-    """Load icon names and inherent shield Block Chance (stats[29]) & Block Value (stats[30])."""
+    """Load icon names, inherent shield Block Chance/Value, and requiredProfession ('rp')."""
     imap = {}
     blk_map = {}
     bv_map = {}
+    rp_map = {}
+    forever_ids = set()
+
     for fn in ("classic_db.json", "forever_leftover_db.json", "forever_db.json"):
         fp = os.path.join(SCRATCH, fn)
         if not os.path.exists(fp):
             continue
+        is_forever = fn == "forever_db.json"
         data = json.load(open(fp))
         for it in data.get("items", []):
             iid = it.get("id")
@@ -579,7 +593,17 @@ def load_item_db_extras():
                     blk_map[iid] = float(stats[29])
                 if stats[30]:
                     bv_map[iid] = int(round(stats[30]))
-    return imap, blk_map, bv_map
+            rp = it.get("requiredProfession")
+            if is_forever:
+                forever_ids.add(iid)
+                if rp in PROF_ID_TO_NAME:
+                    rp_map[iid] = PROF_ID_TO_NAME[rp]
+                else:
+                    # Live Forever DB overrides classic requiredProfession if removed in Forever
+                    rp_map.pop(iid, None)
+            elif iid not in forever_ids and rp in PROF_ID_TO_NAME:
+                rp_map[iid] = PROF_ID_TO_NAME[rp]
+    return imap, blk_map, bv_map, rp_map
 
 
 def fallback_item_icon(cls, sub, slot):
@@ -593,7 +617,7 @@ def build_items():
     items_raw = json.load(open(f"{SCRATCH}/items.json"))
     sources_raw = json.load(open(f"{SCRATCH}/item_sources.json"))
     quests_raw = json.load(open(f"{SCRATCH}/quests.json"))
-    icon_map, db_blk_map, db_bv_map = load_item_db_extras()
+    icon_map, db_blk_map, db_bv_map, db_rp_map = load_item_db_extras()
 
     # Load live item set membership from wowsims/forever tooltips.json
     live_tt_path = os.path.join(SCRATCH, "talents_live", "tooltips.json")
@@ -866,6 +890,8 @@ def build_items():
         }
         if iid in item_to_set_id:
             rec["sid"] = item_to_set_id[iid]
+        if iid in db_rp_map:
+            rec["rp"] = db_rp_map[iid]
         if it.get("is_unique"):
             rec["uniq"] = 1
         if it.get("level_hint"):
