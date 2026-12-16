@@ -5,9 +5,12 @@ Builds the processed World of Warcraft: Forever (build 1.60.1.71346) game datase
   - public/data/talents.json (all 9 classes / 27 talent trees + 28 spec builds with Nov 2 launch updates)
 """
 
+import gzip
 import json
 import os
 import re
+import time
+import urllib.request
 from collections import defaultdict
 
 SCRATCH = "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/869aac40-c36b-460e-b3c1-4c27dd047037/scratch/data"
@@ -635,6 +638,7 @@ def build_items():
                 "z": "Booty Bay",
                 "f": "B",
                 "ml": 60,
+                "rc": cost,
                 "c": 76,
             }
             norm_sources.append(s_obj)
@@ -901,6 +905,10 @@ def build_items():
             rec["set"] = it["item_set"]
         if it.get("estimated"):
             rec["est"] = 1
+        # Exact vendor purchase price in copper for any vendor-buyable item
+        buy_copper = int(it.get("buy_price_copper") or 0)
+        if buy_copper > 0 and any(s["k"] == "vendor" for s in dedup_srcs):
+            rec["bp"] = buy_copper
 
         # Filter out pure white statless vanity items unless weapon with dps or shield with armor
         has_stat = any(rec.get(k) for k in ("str", "agi", "sta", "int", "spi", "ap", "rap", "fap", "sp", "sd", "heal", "hit", "crit", "exp", "haste", "def", "dodge", "parry", "blk", "bv", "mp5", "fx", "fsp", "frsp", "ssp", "nsp", "asp", "hsp"))
@@ -925,7 +933,9 @@ def build_items():
     with open(out_path, "w") as f:
         json.dump(compiled, f, separators=(",", ":"))
     size_mb = os.path.getsize(out_path) / (1024 * 1024)
-    print(f"Wrote {len(compiled)} items to {out_path} ({size_mb:.2f} MB)")
+    vendor_priced = sum(1 for x in compiled if x.get("bp"))
+    print(f"Wrote {len(compiled)} items ({vendor_priced} vendor-priced) to {out_path} ({size_mb:.2f} MB)")
+    return compiled
 
 
 def patch_launch_talents(cls, trees):
@@ -1283,6 +1293,104 @@ def build_talents():
         print(f"  {cls:10s}: {summary}")
 
 
+def fetch_umbral_json(url):
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept-Encoding": "gzip",
+            "User-Agent": "ForeverForge/1.2 (+https://github.com/Alekeks/ForeverForge)",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=25) as resp:
+        raw = resp.read()
+        if resp.headers.get("Content-Encoding") == "gzip":
+            raw = gzip.decompress(raw)
+        return json.loads(raw.decode("utf-8"))
+
+
+def index_umbral_rows(data, boe_ids):
+    """Map item_id -> [minBuyoutCopper, marketValueCopper, qtyListed].
+    Prefers exact plain base item (bkey == ''), falling back to lowest buyout across random-suffix variants.
+    """
+    fields = data.get("fields") or []
+    idx_id = fields.index("id") if "id" in fields else 0
+    idx_bkey = fields.index("bkey") if "bkey" in fields else 1
+    idx_minp = fields.index("minp") if "minp" in fields else 10
+    idx_mkt = fields.index("mkt") if "mkt" in fields else 11
+    idx_qty = fields.index("qty") if "qty" in fields else 13
+
+    plain = {}
+    variants = defaultdict(list)
+
+    for row in data.get("rows") or []:
+        iid = row[idx_id]
+        if iid not in boe_ids:
+            continue
+        minp = int(row[idx_minp] or 0)
+        mkt = int(row[idx_mkt] or 0)
+        qty = int(row[idx_qty] or 0)
+        if minp <= 0 and mkt <= 0:
+            continue
+        bkey = row[idx_bkey] or ""
+        if bkey == "":
+            plain[str(iid)] = [minp, mkt, qty]
+        else:
+            variants[str(iid)].append((minp, mkt, qty))
+
+    out = dict(plain)
+    for sid, vlist in variants.items():
+        if sid in out:
+            continue
+        pos_mins = [v[0] for v in vlist if v[0] > 0]
+        pos_mkts = sorted(v[1] for v in vlist if v[1] > 0)
+        total_qty = sum(v[2] for v in vlist)
+        best_min = min(pos_mins) if pos_mins else 0
+        med_mkt = pos_mkts[len(pos_mkts) // 2] if pos_mkts else best_min
+        out[sid] = [best_min, med_mkt, total_qty]
+    return out
+
+
+def build_ah_snapshot(compiled_items):
+    """Bundle a compact US PvE Alliance & Horde Auction House snapshot from Umbral Market."""
+    out_path = os.path.join(OUT_DIR, "ah_prices.json")
+    boe_ids = {it["id"] for it in compiled_items if not it.get("bop")}
+    try:
+        houses = fetch_umbral_json("https://umbralmarket.com/api/forever/v1/houses?region=us")
+        default_set = houses.get("default_set") or "B"
+        set_meta = next((s for s in houses.get("sets", []) if s.get("set") == default_set), {})
+        ruleset = set_meta.get("ruleset") or "normal"
+        label = set_meta.get("label") or "PvE"
+
+        a_data = fetch_umbral_json(f"https://umbralmarket.com/api/forever/v1/items?region=us&set={default_set}&faction=alliance")
+        h_data = fetch_umbral_json(f"https://umbralmarket.com/api/forever/v1/items?region=us&set={default_set}&faction=horde")
+
+        a_map = index_umbral_rows(a_data, boe_ids)
+        h_map = index_umbral_rows(h_data, boe_ids)
+
+        snapshot = {
+            "region": "us",
+            "set": default_set,
+            "ruleset": ruleset,
+            "label": label,
+            "ts": int(a_data.get("ts") or houses.get("updated") or time.time()),
+            "scanned": {
+                "A": int(a_data.get("scanned") or time.time()),
+                "H": int(h_data.get("scanned") or time.time()),
+            },
+            "credit": "Data by Umbral Market",
+            "home": "https://umbralmarket.com/forever",
+            "A": a_map,
+            "H": h_map,
+        }
+        with open(out_path, "w") as f:
+            json.dump(snapshot, f, separators=(",", ":"))
+        size_kb = os.path.getsize(out_path) / 1024
+        print(f"Wrote US {label} AH snapshot ({len(a_map)} Alliance, {len(h_map)} Horde BoE items) to {out_path} ({size_kb:.1f} KB)")
+    except Exception as exc:
+        print(f"WARNING: Could not refresh live US AH snapshot ({exc}); keeping existing {out_path} if present.")
+
+
 if __name__ == "__main__":
-    build_items()
+    compiled_items = build_items()
     build_talents()
+    build_ah_snapshot(compiled_items)

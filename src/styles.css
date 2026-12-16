@@ -1475,6 +1475,344 @@ a:hover { text-decoration: underline; }
 .guide-card h3 { font-family: var(--font-display); font-size: 14.5px; color: var(--gold-bright); margin: 0 0 8px; }
 .guide-card p { margin: 0; font-size: 13px; color: var(--text-secondary); line-height: 1.55; }
 
+/* ==========================================================================
+   WOW GOLD / SILVER / COPPER COINS & AUCTION HOUSE MARKET UI
+   ========================================================================== */
+.wow-money {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.coin-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.coin-g-txt { color: #ffd75e; }
+.coin-s-txt { color: #d5dce6; }
+.coin-c-txt { color: #e89b63; }
+.coin-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.55), 0 1px 2px rgba(0, 0, 0, 0.8);
+  flex-shrink: 0;
+}
+.coin-g {
+  background: radial-gradient(circle at 35% 32%, #fff3a1 0%, #f5c338 55%, #a87610 100%);
+  border: 1px solid #785309;
+}
+.coin-s {
+  background: radial-gradient(circle at 35% 32%, #ffffff 0%, #c8d1de 58%, #737e8f 100%);
+  border: 1px solid #535c6b;
+}
+.coin-c {
+  background: radial-gradient(circle at 35% 32%, #ffd2a6 0%, #d97e42 58%, #823f16 100%);
+  border: 1px solid #5e2c0e;
+}
+
+.btn-xs {
+  padding: 4px 9px;
+  font-size: 11.5px;
+  border-radius: 5px;
+}
+
+/* Auction House Market Bar */
+.ah-market-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  margin-top: -8px;
+  margin-bottom: 18px;
+  background: linear-gradient(180deg, #141821 0%, #0e1118 100%);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+.ah-market-left,
+.ah-market-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ah-faction-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 5px;
+  font-size: 12px;
+  border: 1px solid var(--border-muted);
+  background: rgba(255, 255, 255, 0.04);
+}
+.ah-faction-badge.alliance {
+  color: #82b4ff;
+  border-color: rgba(76, 139, 245, 0.42);
+  background: rgba(76, 139, 245, 0.11);
+}
+.ah-faction-badge.horde {
+  color: #ff8c8c;
+  border-color: rgba(224, 82, 82, 0.42);
+  background: rgba(224, 82, 82, 0.11);
+}
+
+.ah-seg-group {
+  display: inline-flex;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1px solid var(--border-muted);
+  background: #0b0d13;
+}
+.ah-seg-btn {
+  padding: 4px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+.ah-seg-btn:hover { color: var(--text-primary); }
+.ah-seg-btn.active {
+  background: var(--gold-tint);
+  color: var(--wow-yellow);
+  box-shadow: inset 0 0 0 1px rgba(212, 166, 74, 0.45);
+}
+
+.ah-select {
+  background: #0b0d13;
+  color: var(--text-primary);
+  border: 1px solid var(--border-muted);
+  border-radius: 5px;
+  padding: 4px 9px;
+  font-size: 12px;
+  font-family: var(--font-sans);
+  cursor: pointer;
+}
+.ah-select:hover,
+.ah-select:focus {
+  border-color: var(--gold);
+  outline: none;
+}
+
+.ah-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-muted);
+  color: var(--text-secondary);
+}
+.ah-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #8a94a6;
+}
+.ah-status-pill.live { color: #7ef29a; border-color: rgba(46, 201, 93, 0.35); background: rgba(46, 201, 93, 0.09); }
+.ah-status-pill.live .ah-dot { background: #2ec95d; box-shadow: 0 0 6px #2ec95d; }
+.ah-status-pill.snap { color: var(--wow-yellow); border-color: rgba(212, 166, 74, 0.35); background: rgba(212, 166, 74, 0.09); }
+.ah-status-pill.snap .ah-dot { background: #f2cf78; }
+.ah-status-pill.syncing { color: #82b4ff; border-color: rgba(76, 139, 245, 0.35); }
+.ah-status-pill.syncing .ah-dot { background: #4c8bf5; }
+
+.umbral-credit {
+  font-size: 11.5px;
+  color: var(--gold);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.umbral-credit:hover {
+  color: var(--wow-yellow);
+  text-decoration: underline;
+}
+
+/* Item Price Chips (Slot Cards, Roadmap, Alternates Drawer) */
+.item-price-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.price-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(10, 13, 19, 0.85);
+}
+.price-chip .price-tag {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.price-vendor {
+  border-color: rgba(76, 199, 122, 0.35);
+  background: rgba(34, 138, 72, 0.14);
+}
+.price-vendor .price-tag { color: #7ef29a; }
+
+.price-ah {
+  border-color: rgba(212, 166, 74, 0.38);
+  background: rgba(212, 166, 74, 0.11);
+}
+.price-ah .price-tag { color: var(--gold-bright); }
+.price-qty {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  margin-left: 1px;
+}
+
+.price-reals {
+  border-color: rgba(163, 112, 247, 0.42);
+  background: rgba(135, 80, 224, 0.16);
+  color: #d9c2ff;
+}
+.price-reals .price-tag { color: #c094ff; }
+
+.price-unlisted {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+/* Character Sheet Estimated Buyable Cost Box */
+.cost-summary-box {
+  margin-bottom: 12px;
+  padding: 9px 11px;
+  border-radius: 6px;
+  background: linear-gradient(180deg, rgba(212, 166, 74, 0.1) 0%, rgba(11, 14, 20, 0.92) 100%);
+  border: 1px solid rgba(212, 166, 74, 0.34);
+}
+.cost-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--gold-bright);
+  margin-bottom: 5px;
+}
+.cost-market-tag {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+  text-transform: none;
+  letter-spacing: 0;
+}
+.cost-summary-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 14px;
+  margin-bottom: 4px;
+}
+.cost-zero {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.cost-summary-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.cost-summary-rem {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 11px;
+  color: var(--wow-green);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Alternates Drawer Pricing Strip & Roadmap Cost Pill */
+.alt-price-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 5px;
+  background: rgba(9, 12, 18, 0.72);
+  border: 1px solid rgba(212, 166, 74, 0.22);
+}
+.alt-price-mkt {
+  font-size: 11px;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.roadmap-cost-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  border-radius: var(--radius-sm);
+  background: rgba(11, 14, 20, 0.92);
+  border: 1px solid rgba(212, 166, 74, 0.35);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+/* Authentic WoW Tooltip Pricing Block */
+.tt-wow-prices {
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.tt-price-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11.5px;
+  color: #ffffff;
+}
+.tt-price-sub {
+  color: #b5bac4;
+  font-size: 11px;
+}
+.tt-price-credit {
+  margin-top: 2px;
+  font-size: 10px;
+  color: #8f96a3;
+  text-align: right;
+}
+
 /* Responsive */
 @media (max-width: 1180px) {
   .forge-grid { grid-template-columns: 1fr; }

@@ -16,6 +16,11 @@ import {
   CLASS_ICONS, RACE_ICONS, FACTION_ICONS, SPEC_ICONS, EMPTY_SLOT_ICONS,
   wowIconUrl, fallbackIconUri, renderWowIcon,
 } from './ui/wowIcons.js';
+import {
+  UMBRAL_HOME, AH_REGIONS, AH_RULESETS, getMarketLabel,
+  formatCopperHtml, formatScanAge, getCachedHousePrices,
+  fetchFactionAhPrices, getItemPricing, computeEquippedCostSummary,
+} from './engine/priceEngine.js';
 
 // ============================================================================
 // Application State
@@ -39,6 +44,13 @@ const state = {
   includeRaids: true,
   includePvp: false,
 
+  // Faction Auction House tracker (defaults to US PvE, auto-synced to character faction)
+  ahRegion: 'us',
+  ahRuleset: 'normal',
+  ahBundled: null,
+  ahEntry: null,
+  ahLoading: false,
+
   gearPlan: null,
   equipped: {},
   inspectedSlot: null,
@@ -48,6 +60,7 @@ const state = {
 
 // Map item ID -> item record for fast authentic GameTooltip hover lookups
 const itemById = new Map();
+const knownBoeIds = new Set();
 
 // ============================================================================
 // Utility Helpers
@@ -171,6 +184,100 @@ function runGearGeneration(preserveOverrides = false) {
   state.equipped = nextEquipped;
 }
 
+function getCurrentFactionCode() {
+  return RACES[state.raceId]?.faction === 'H' ? 'H' : 'A';
+}
+
+function getActiveMarketLabel() {
+  return getMarketLabel(state.ahRegion, state.ahRuleset, getCurrentFactionCode());
+}
+
+function patchAhUiInPlace() {
+  if (state.step !== 3) return;
+  const marketSpan = document.getElementById('step3-market-label');
+  if (marketSpan) marketSpan.textContent = getActiveMarketLabel();
+  const barSlot = document.getElementById('ah-market-bar-slot');
+  if (barSlot) {
+    barSlot.innerHTML = renderAhMarketBar();
+    bindAhMarketBarEvents();
+  }
+  const region = document.getElementById('foundry-live-region');
+  if (region && state.gearPlan) {
+    region.innerHTML = renderFoundryLiveContent();
+    bindFoundryLiveEvents();
+  }
+}
+
+async function syncFactionAhPrices(forceRefresh = false) {
+  const factionCode = getCurrentFactionCode();
+  const targetRegion = state.ahRegion;
+  const targetRuleset = state.ahRuleset;
+
+  // Instantly show cached or bundled US snapshot data while live sync runs
+  const immediate = getCachedHousePrices(targetRegion, targetRuleset, factionCode, state.ahBundled);
+  state.ahEntry = immediate;
+
+  if (!forceRefresh && immediate && immediate.source === 'live') {
+    state.ahLoading = false;
+    patchAhUiInPlace();
+    return;
+  }
+
+  state.ahLoading = true;
+  patchAhUiInPlace();
+
+  const fresh = await fetchFactionAhPrices({
+    region: targetRegion,
+    ruleset: targetRuleset,
+    factionCode,
+    knownBoeIds,
+    bundledSnapshot: state.ahBundled,
+    forceRefresh,
+  });
+
+  // Only apply if user is still viewing the same region/ruleset/faction
+  if (
+    state.ahRegion === targetRegion &&
+    state.ahRuleset === targetRuleset &&
+    getCurrentFactionCode() === factionCode
+  ) {
+    state.ahEntry = fresh;
+    state.ahLoading = false;
+    patchAhUiInPlace();
+  }
+}
+
+function renderPriceChips(item, { compact = true, showUnlisted = false } = {}) {
+  const p = getItemPricing(item, state.ahEntry);
+  const chips = [];
+  if (p.vendorCopper > 0) {
+    chips.push(
+      `<span class="price-chip price-vendor" title="Buyable from Vendor"><span class="price-tag">Vendor</span>${formatCopperHtml(p.vendorCopper, { compact })}</span>`
+    );
+  }
+  if (p.realsCost > 0) {
+    chips.push(
+      `<span class="price-chip price-reals" title="Pix Xizzix in Booty Bay"><span class="price-tag">Reals</span><strong>${p.realsCost}</strong></span>`
+    );
+  }
+  if (p.isTradeable) {
+    if (p.ahMinCopper > 0) {
+      chips.push(
+        `<span class="price-chip price-ah" title="${esc(getActiveMarketLabel())} lowest buyout${p.ahQty ? ` (${p.ahQty} listed)` : ''} · Data by Umbral Market"><span class="price-tag">AH</span>${formatCopperHtml(p.ahMinCopper, { compact })}${p.ahQty > 0 ? `<span class="price-qty">${p.ahQty}×</span>` : ''}</span>`
+      );
+    } else if (p.ahMktCopper > 0) {
+      chips.push(
+        `<span class="price-chip price-ah" title="${esc(getActiveMarketLabel())} recent market value (0 currently listed) · Data by Umbral Market"><span class="price-tag">AH ~</span>${formatCopperHtml(p.ahMktCopper, { compact })}</span>`
+      );
+    } else if (showUnlisted) {
+      chips.push(
+        `<span class="price-chip price-unlisted" title="${esc(getActiveMarketLabel())}">AH: None listed</span>`
+      );
+    }
+  }
+  return chips.join('');
+}
+
 // ============================================================================
 // Authentic In-Game WoW Floating Tooltip (Talents + Items)
 // ============================================================================
@@ -224,6 +331,8 @@ function showItemTooltip(ev, item, source) {
   if (!item) return;
   const tt = ensureTooltip();
   const qm = QUALITY_META[item.q] || QUALITY_META[1];
+  const pricing = getItemPricing(item, state.ahEntry);
+  const marketLabel = getActiveMarketLabel();
 
   const whiteStats = [];
   if (item.arm) whiteStats.push(`${item.arm} Armor`);
@@ -255,6 +364,32 @@ function showItemTooltip(ev, item, source) {
     greenEquips.push(item.fx);
   }
 
+  let priceBlock = '';
+  if (pricing.hasAnyPrice || pricing.isTradeable) {
+    const rows = [];
+    if (pricing.vendorCopper > 0) {
+      rows.push(`<div class="tt-price-row"><span>Vendor Price:</span>${formatCopperHtml(pricing.vendorCopper)}</div>`);
+    }
+    if (pricing.realsCost > 0) {
+      rows.push(`<div class="tt-price-row"><span>Vendor Cost:</span><span class="tt-wow-yellow">${pricing.realsCost} Tarnished Undermine Reals</span></div>`);
+    }
+    if (pricing.isTradeable) {
+      if (pricing.ahMinCopper > 0) {
+        rows.push(`<div class="tt-price-row"><span>AH (${esc(marketLabel)}):</span>${formatCopperHtml(pricing.ahMinCopper)}</div>`);
+        if (pricing.ahMktCopper > 0) {
+          rows.push(`<div class="tt-price-row tt-price-sub"><span>Market Value (${pricing.ahQty} listed):</span>${formatCopperHtml(pricing.ahMktCopper)}</div>`);
+        }
+      } else if (pricing.ahMktCopper > 0) {
+        rows.push(`<div class="tt-price-row"><span>AH Market (${esc(marketLabel)}):</span>${formatCopperHtml(pricing.ahMktCopper)}</div>`);
+        rows.push(`<div class="tt-wow-muted">0 currently listed on AH</div>`);
+      } else {
+        rows.push(`<div class="tt-price-row tt-price-sub"><span>AH (${esc(marketLabel)}):</span><span>No current listings</span></div>`);
+      }
+      rows.push(`<div class="tt-price-credit">Data by Umbral Market</div>`);
+    }
+    priceBlock = `<div class="tt-wow-prices">${rows.join('')}</div>`;
+  }
+
   tt.innerHTML = `
     <div class="tt-wow-name" style="color:${qm.color}">${esc(item.name)}</div>
     <div class="tt-wow-ilvl">Item Level ${item.ilvl}</div>
@@ -274,6 +409,7 @@ function showItemTooltip(ev, item, source) {
     ${item.req ? `<div class="tt-wow-white" style="margin-top:3px">Requires Level ${item.req}</div>` : ''}
     ${greenEquips.map((l) => `<div class="tt-wow-green">${esc(l)}</div>`).join('')}
     ${source ? `<div class="tt-wow-src">${esc(formatSourceLine(source))}</div>` : ''}
+    ${priceBlock}
   `;
   tt.classList.add('visible');
   positionTooltip(ev);
@@ -798,6 +934,33 @@ function renderStatSidebar(stats, tmods) {
         </div>
 
         <div class="wow-char-stats-body">
+          ${(() => {
+            const cost = computeEquippedCostSummary(state.equipped, state.ahEntry, state.ownedItems);
+            const hasRemainingDiff = state.ownedItems.size > 0 && cost.remainingGoldCopper !== cost.totalGoldCopper;
+            return `
+              <div class="cost-summary-box">
+                <div class="cost-summary-head">
+                  <span>Est. Buyable Gear Cost</span>
+                  <span class="cost-market-tag">${esc(getActiveMarketLabel())}</span>
+                </div>
+                <div class="cost-summary-main">
+                  ${cost.totalGoldCopper > 0
+                    ? formatCopperHtml(cost.totalGoldCopper)
+                    : `<span class="cost-zero">0g (All drops / quests)</span>`
+                  }
+                  ${cost.totalReals > 0 ? `<span class="price-chip price-reals"><span class="price-tag">Reals</span><strong>${cost.totalReals}</strong></span>` : ''}
+                </div>
+                <div class="cost-summary-sub">
+                  ${cost.buyableCount > 0
+                    ? `${cost.vendorCount ? `${cost.vendorCount} Vendor (${formatCopperHtml(cost.vendorCopper, { compact: true })})` : ''}${cost.vendorCount && cost.ahCount ? ' · ' : ''}${cost.ahCount ? `${cost.ahCount} AH (${formatCopperHtml(cost.ahCopper, { compact: true })})` : ''}`
+                    : 'No vendor or AH buyout items in current set'
+                  }
+                </div>
+                ${hasRemainingDiff ? `<div class="cost-summary-rem">Unowned remaining: ${formatCopperHtml(cost.remainingGoldCopper)}</div>` : ''}
+              </div>
+            `;
+          })()}
+
           <div style="font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--gold);margin-bottom:5px">Base Attributes</div>
           <div class="stat-grid">
             <div class="stat-line"><span>Strength</span><span>${stats.str}${stats.gearStr ? `<span class="stat-sub-gear">+${stats.gearStr}</span>` : ''}</span></div>
@@ -887,6 +1050,7 @@ function renderSlotCards() {
             const conv = getConvenienceMeta(entry.source.effConv);
             const pills = summarizeItemStats(it).slice(0, 5);
             const altCount = Math.max(0, (sp?.options?.length || 1) - 1);
+            const priceHtml = renderPriceChips(it, { compact: true, showUnlisted: false });
 
             return `
               <button class="slot-card ${state.inspectedSlot === sl.key ? 'active-inspect' : ''}" data-inspect-slot="${sl.key}" data-hover-item="${it.id}" data-hover-slot="${sl.key}">
@@ -910,6 +1074,7 @@ function renderSlotCards() {
                   ${pills.map((p) => `<span class="stat-pill">${esc(p)}</span>`).join('')}
                 </div>
                 <div class="item-src-line">${esc(formatSourceLine(entry.source))}</div>
+                ${priceHtml ? `<div class="item-price-row">${priceHtml}</div>` : ''}
                 <div class="slot-card-foot">
                   <span>${entry.pctOfBis}% of Slot BiS</span>
                   <span>${altCount > 0 ? `Compare ${altCount} alternate${altCount === 1 ? '' : 's'} →` : 'Inspect details →'}</span>
@@ -927,6 +1092,7 @@ function renderRoadmapView() {
   const phases = buildAcquisitionRoadmap(state.equipped);
   const totalCount = phases.reduce((acc, p) => acc + p.rows.length, 0);
   const ownedCount = phases.reduce((acc, p) => acc + p.rows.filter((r) => state.ownedItems.has(r.item.id)).length, 0);
+  const cost = computeEquippedCostSummary(state.equipped, state.ahEntry, state.ownedItems);
 
   return `
     <div class="panel" style="margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
@@ -934,7 +1100,10 @@ function renderRoadmapView() {
         <div class="panel-title" style="margin-bottom:4px;border:none;padding:0">Personal Gear Acquisition Roadmap</div>
         <div style="font-size:12.5px;color:var(--text-secondary)">Ordered from easiest guaranteed quests &amp; vendors up through dungeons, Undermine Reals, and Phase 1 raids. Check items off as you acquire them.</div>
       </div>
-      <div class="points-pill">${ownedCount} / ${totalCount} Acquired</div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        ${cost.remainingGoldCopper > 0 ? `<div class="roadmap-cost-pill"><span>Est. Buyable:</span>${formatCopperHtml(cost.remainingGoldCopper)}</div>` : ''}
+        <div class="points-pill">${ownedCount} / ${totalCount} Acquired</div>
+      </div>
     </div>
 
     ${phases.map((phase) => `
@@ -947,6 +1116,8 @@ function renderRoadmapView() {
           const qm = QUALITY_META[r.item.q] || QUALITY_META[1];
           const conv = getConvenienceMeta(r.source.effConv);
           const isOwned = state.ownedItems.has(r.item.id);
+          const pricing = getItemPricing(r.item, state.ahEntry);
+          const priceHtml = renderPriceChips(r.item, { compact: true, showUnlisted: false });
           return `
             <div class="roadmap-row ${isOwned ? 'owned' : ''}" data-hover-item="${r.item.id}" data-hover-slot="${r.slotKey}">
               <input type="checkbox" ${isOwned ? 'checked' : ''} data-toggle-owned="${r.item.id}" aria-label="Mark ${esc(r.item.name)} acquired" />
@@ -955,10 +1126,13 @@ function renderRoadmapView() {
                 ${renderWowIcon(r.item.ic, { size: 32, quality: r.item.q, alt: r.item.name, fallbackLabel: r.slotLabel })}
                 <div style="min-width:0">
                   <a href="https://www.wowhead.com/forever/item=${r.item.id}" target="_blank" rel="noopener" style="color:${qm.color};font-weight:700">${esc(r.item.name)}</a>
-                  <div style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono)">iLvl ${r.item.ilvl} · ${esc(r.item.sub)}</div>
+                  <div style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono)">iLvl ${r.item.ilvl} · ${esc(r.item.sub)}${pricing.ahUrl ? ` · <a href="${pricing.ahUrl}" target="_blank" rel="noopener" style="color:var(--gold)">AH ↗</a>` : ''}</div>
                 </div>
               </div>
-              <div style="color:var(--text-secondary);font-size:12px">${esc(formatSourceLine(r.source))}</div>
+              <div style="display:flex;flex-direction:column;gap:4px">
+                <div style="color:var(--text-secondary);font-size:12px">${esc(formatSourceLine(r.source))}</div>
+                ${priceHtml ? `<div class="item-price-row">${priceHtml}</div>` : ''}
+              </div>
               <div style="text-align:right">
                 <span class="conv-badge ${conv.cls}">Ease ${r.source.effConv}%</span>
               </div>
@@ -989,6 +1163,7 @@ function renderSlotDrawer() {
   const sp = state.gearPlan.slotPlans[state.inspectedSlot];
   const currentEntry = state.equipped[state.inspectedSlot];
   if (!sl || !sp) return '';
+  const marketLabel = getActiveMarketLabel();
 
   return `
     <div class="drawer-backdrop" id="drawer-backdrop">
@@ -996,7 +1171,7 @@ function renderSlotDrawer() {
         <div class="drawer-head">
           <div>
             <h2>${esc(sl.label)} — Alternates &amp; Paths</h2>
-            <div style="font-size:12px;color:var(--text-secondary)">Compare stat power against acquisition convenience. Click Equip to update your Character Sheet live.</div>
+            <div style="font-size:12px;color:var(--text-secondary)">Compare stat power, acquisition ease, and live ${esc(marketLabel)} prices. <a href="${UMBRAL_HOME}" target="_blank" rel="noopener" style="color:var(--gold)">Data by Umbral Market ↗</a></div>
           </div>
           <button class="btn btn-secondary btn-sm" id="btn-close-drawer">Close ✕</button>
         </div>
@@ -1008,6 +1183,8 @@ function renderSlotDrawer() {
             const isEquipped = currentEntry?.item?.id === it.id;
             const pills = summarizeItemStats(it);
             const diffs = computeStatDiff(it, currentEntry?.item);
+            const pricing = getItemPricing(it, state.ahEntry);
+            const priceHtml = renderPriceChips(it, { compact: false, showUnlisted: true });
 
             return `
               <div class="alt-card ${isEquipped ? 'is-equipped' : ''}" data-hover-item="${it.id}" data-hover-slot="${sl.key}">
@@ -1050,6 +1227,16 @@ function renderSlotDrawer() {
                   </div>
                 ` : ''}
 
+                ${priceHtml ? `
+                  <div class="alt-price-strip">
+                    <div class="item-price-row">${priceHtml}</div>
+                    ${pricing.isTradeable && pricing.ahMinCopper > 0 && pricing.ahMktCopper > 0
+                      ? `<div class="alt-price-mkt">Market Avg: ${formatCopperHtml(pricing.ahMktCopper)} · ${pricing.ahQty} listed on ${esc(marketLabel)}</div>`
+                      : ''
+                    }
+                  </div>
+                ` : ''}
+
                 <div class="alt-sources">
                   <div><strong>Best Path:</strong> ${esc(formatSourceLine(opt.source))}</div>
                   ${(it.src || []).filter((s) => s.n !== opt.source.n && (s.f === 'B' || s.f === RACES[state.raceId].faction)).slice(0, 2).map((s) => `
@@ -1058,10 +1245,16 @@ function renderSlotDrawer() {
                 </div>
 
                 <div class="alt-actions">
-                  ${it.id < 900000
-                    ? `<a href="https://www.wowhead.com/forever/item=${it.id}" target="_blank" rel="noopener" style="font-size:12px">View on Wowhead Forever ↗</a>`
-                    : `<span style="font-size:11.5px;color:var(--text-muted)">WoW: Forever Phase 1 Raid Drop</span>`
-                  }
+                  <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+                    ${it.id < 900000
+                      ? `<a href="https://www.wowhead.com/forever/item=${it.id}" target="_blank" rel="noopener" style="font-size:12px">Wowhead Forever ↗</a>`
+                      : `<span style="font-size:11.5px;color:var(--text-muted)">WoW: Forever Phase 1 Raid Drop</span>`
+                    }
+                    ${pricing.ahUrl
+                      ? `<a href="${pricing.ahUrl}" target="_blank" rel="noopener" style="font-size:12px;color:var(--gold-bright)">Umbral Market AH ↗</a>`
+                      : ''
+                    }
+                  </div>
                   ${isEquipped
                     ? `<span style="font-size:12px;color:var(--wow-green);font-weight:600">✓ Equipped in Plan</span>`
                     : `<button class="btn btn-primary btn-sm" data-equip-slot="${sl.key}" data-equip-id="${it.id}">Equip This Option</button>`
@@ -1071,6 +1264,58 @@ function renderSlotDrawer() {
             `;
           }).join('')}
         </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderAhMarketBar() {
+  const race = RACES[state.raceId];
+  const fCode = getCurrentFactionCode();
+  const entry = state.ahEntry;
+  const ageStr = entry?.scanned ? formatScanAge(entry.scanned) : '';
+
+  let statusHtml = '';
+  if (state.ahLoading) {
+    statusHtml = `<span class="ah-status-pill syncing"><span class="ah-dot"></span>Syncing ${esc(getActiveMarketLabel())}…</span>`;
+  } else if (entry?.source === 'live') {
+    statusHtml = `<span class="ah-status-pill live" title="Live hourly scan from Umbral Market"><span class="ah-dot"></span>Live · ${entry.itemCount.toLocaleString()} items${ageStr ? ` · ${esc(ageStr)}` : ''}</span>`;
+  } else if (entry?.source === 'snapshot') {
+    statusHtml = `<span class="ah-status-pill snap" title="Bundled US PvE Auction House snapshot"><span class="ah-dot"></span>US Snapshot · ${entry.itemCount.toLocaleString()} items</span>`;
+  } else {
+    statusHtml = `<span class="ah-status-pill offline"><span class="ah-dot"></span>AH Offline</span>`;
+  }
+
+  return `
+    <div class="ah-market-bar">
+      <div class="ah-market-left">
+        <div class="ah-faction-badge ${fCode === 'A' ? 'alliance' : 'horde'}" title="Automatically tracks your character's faction Auction House">
+          ${renderWowIcon(FACTION_ICONS[fCode], { size: 18, borderColor: fCode === 'A' ? '#4c8bf5' : '#e05252', alt: race.factionName, fallbackLabel: fCode })}
+          <span><strong>${race.factionName} AH</strong></span>
+        </div>
+
+        <div class="ah-seg-group" role="group" aria-label="Auction House Region">
+          ${AH_REGIONS.map((reg) => `
+            <button type="button" class="ah-seg-btn ${state.ahRegion === reg.id ? 'active' : ''}" data-ah-region="${reg.id}">${reg.label}</button>
+          `).join('')}
+        </div>
+
+        <select id="ah-ruleset-select" class="ah-select" aria-label="Server Type">
+          ${AH_RULESETS.map((rs) => `
+            <option value="${rs.id}" ${state.ahRuleset === rs.id ? 'selected' : ''}>${rs.label} Realms</option>
+          `).join('')}
+        </select>
+
+        ${statusHtml}
+      </div>
+
+      <div class="ah-market-right">
+        <button type="button" class="btn btn-secondary btn-xs" id="btn-refresh-ah" ${state.ahLoading ? 'disabled' : ''}>
+          ${state.ahLoading ? 'Refreshing…' : '↻ Refresh AH'}
+        </button>
+        <a class="umbral-credit" href="${UMBRAL_HOME}" target="_blank" rel="noopener">
+          Data by Umbral Market ↗
+        </a>
       </div>
     </div>
   `;
@@ -1107,7 +1352,7 @@ function renderStep3Foundry() {
     <div class="page-head">
       <div>
         <h1>Character &amp; Gear Path — Lv ${state.level} ${esc(race.name)} <span style="color:${cls.color}">${esc(spec.name)} ${esc(cls.name)}</span></h1>
-        <p>Evaluated <strong>${state.gearPlan.eligibleCount.toLocaleString()}</strong> equippable, ${race.factionName}-accessible items obtainable at Level ${state.level}. Drag the Priority slider smoothly to shift between Pure BiS and Solo-Friendly gear in real time.</p>
+        <p>Evaluated <strong>${state.gearPlan.eligibleCount.toLocaleString()}</strong> equippable, ${race.factionName}-accessible items obtainable at Level ${state.level}. Tracking vendor costs and <strong id="step3-market-label">${esc(getActiveMarketLabel())}</strong> Auction House prices.</p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn btn-secondary btn-sm" data-nav-step="2">← Edit Talents</button>
@@ -1144,6 +1389,10 @@ function renderStep3Foundry() {
         <button class="subtab-btn ${state.foundryTab === 'roadmap' ? 'active' : ''}" data-foundry-tab="roadmap">Acquisition Roadmap</button>
         <button class="subtab-btn ${state.foundryTab === 'guide' ? 'active' : ''}" data-foundry-tab="guide">Forever Meta Guide</button>
       </div>
+    </div>
+
+    <div id="ah-market-bar-slot">
+      ${renderAhMarketBar()}
     </div>
 
     <div id="foundry-live-region">
@@ -1251,6 +1500,35 @@ function bindFoundryLiveEvents() {
   });
 }
 
+function bindAhMarketBarEvents() {
+  const slot = document.getElementById('ah-market-bar-slot');
+  if (!slot) return;
+
+  slot.querySelectorAll('[data-ah-region]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const reg = btn.dataset.ahRegion;
+      if (reg === state.ahRegion) return;
+      state.ahRegion = reg;
+      syncFactionAhPrices(false);
+    });
+  });
+
+  const sel = slot.querySelector('#ah-ruleset-select');
+  if (sel) {
+    sel.addEventListener('change', (e) => {
+      state.ahRuleset = e.target.value;
+      syncFactionAhPrices(false);
+    });
+  }
+
+  const refreshBtn = slot.querySelector('#btn-refresh-ah');
+  if (refreshBtn) {
+    refreshBtn.addEventListener('click', () => {
+      syncFactionAhPrices(true);
+    });
+  }
+}
+
 function bindEvents() {
   // Topbar step navigation
   document.querySelectorAll('[data-nav-step]').forEach((btn) => {
@@ -1260,6 +1538,7 @@ function bindEvents() {
       state.step = target;
       state.inspectedSlot = null;
       render();
+      if (target === 3) syncFactionAhPrices(false);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     });
   });
@@ -1269,6 +1548,7 @@ function bindEvents() {
     btn.addEventListener('click', () => {
       const cid = btn.dataset.pickClass;
       if (cid === state.classId) return;
+      const prevFaction = getCurrentFactionCode();
       state.classId = cid;
       state.specId = SPECS[cid][0].id;
       const validRaces = getRacesForClass(cid);
@@ -1278,6 +1558,7 @@ function bindEvents() {
       resetTalentsToRecommended();
       state.gearPlan = null;
       render();
+      if (getCurrentFactionCode() !== prevFaction) syncFactionAhPrices(false);
     });
   });
 
@@ -1292,9 +1573,11 @@ function bindEvents() {
 
   document.querySelectorAll('[data-pick-race]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      const prevFaction = getCurrentFactionCode();
       state.raceId = btn.dataset.pickRace;
       state.gearPlan = null;
       render();
+      if (getCurrentFactionCode() !== prevFaction) syncFactionAhPrices(false);
     });
   });
 
@@ -1416,6 +1699,7 @@ function bindEvents() {
         state.step = 3;
         state.inspectedSlot = null;
         render();
+        syncFactionAhPrices(false);
         window.scrollTo({ top: 0, behavior: 'smooth' });
       });
     });
@@ -1478,6 +1762,7 @@ function bindEvents() {
       });
     });
 
+    bindAhMarketBarEvents();
     bindFoundryLiveEvents();
   }
 }
@@ -1491,17 +1776,32 @@ window.addEventListener('resize', () => {
 // ============================================================================
 async function boot() {
   try {
-    const [itemsRes, talentsRes] = await Promise.all([
+    const [itemsRes, talentsRes, ahRes] = await Promise.all([
       fetch('/data/items.json'),
       fetch('/data/talents.json'),
+      fetch('/data/ah_prices.json').catch(() => null),
     ]);
     state.items = await itemsRes.json();
     state.talents = await talentsRes.json();
+    if (ahRes && ahRes.ok) {
+      try {
+        state.ahBundled = await ahRes.json();
+      } catch {
+        state.ahBundled = null;
+      }
+    }
     itemById.clear();
-    for (const it of state.items) itemById.set(it.id, it);
+    knownBoeIds.clear();
+    for (const it of state.items) {
+      itemById.set(it.id, it);
+      if (!it.bop && it.id < 900000) knownBoeIds.add(it.id);
+    }
+    state.ahEntry = getCachedHousePrices(state.ahRegion, state.ahRuleset, getCurrentFactionCode(), state.ahBundled);
     state.loaded = true;
     resetTalentsToRecommended();
     render();
+    // Pre-warm live US faction AH prices in the background
+    syncFactionAhPrices(false);
   } catch (err) {
     const root = document.getElementById('app');
     root.innerHTML = `<div class="boot-screen"><div class="boot-title">Failed to Load Data</div><div class="boot-sub">${esc(err.message)}</div></div>`;
