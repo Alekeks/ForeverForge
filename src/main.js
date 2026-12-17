@@ -10,7 +10,7 @@ import {
 } from './engine/talentEngine.js';
 import {
   GEAR_SLOTS, QUALITY_META, CRAFTING_PROFESSIONS, getConvenienceMeta, formatSourceLine,
-  generateGearPlan, computeStatOverview, buildAcquisitionRoadmap,
+  generateGearPlan, computeStatOverview, buildAcquisitionRoadmap, recommendProfessions,
 } from './engine/gearEngine.js';
 import {
   CLASS_ICONS, RACE_ICONS, FACTION_ICONS, SPEC_ICONS, EMPTY_SLOT_ICONS,
@@ -1940,6 +1940,21 @@ function renderFoundryLiveContent() {
 function renderProfessionFilterBar() {
   const activeCount = state.enabledProfessions.size;
   const totalCount = CRAFTING_PROFESSIONS.length;
+  const rec = recommendProfessions(state.items, {
+    classId: state.classId,
+    specId: state.specId,
+    raceId: state.raceId,
+    level: state.level,
+    includeDungeons: state.includeDungeons,
+    includeRaids: state.includeRaids,
+    includePvp: state.includePvp,
+  }, state.talents);
+
+  const hasExactTop2 =
+    rec.gold && rec.silver &&
+    state.enabledProfessions.size === 2 &&
+    state.enabledProfessions.has(rec.gold) &&
+    state.enabledProfessions.has(rec.silver);
 
   return `
     <div class="prof-filter-bar">
@@ -1947,9 +1962,20 @@ function renderProfessionFilterBar() {
         <div class="prof-filter-title">
           <strong>Professions</strong>
           <span class="prof-filter-hint">BoP &amp; profession-required gear · toggle any (no 2-prof limit)</span>
+          ${rec.gold && rec.silver ? `
+            <span class="prof-rec-legend" title="Evaluated for your spec from Level ${state.level} through Level 60">
+              <span class="prof-star gold">★</span> ${esc(rec.gold)}
+              <span class="prof-rec-sep">·</span>
+              <span class="prof-star silver">★</span> ${esc(rec.silver)}
+              <span class="prof-rec-scope">(Lv ${state.level}→60)</span>
+            </span>
+          ` : ''}
         </div>
         <div class="prof-filter-actions">
           <span class="prof-count-pill">${activeCount} / ${totalCount}</span>
+          ${rec.gold && rec.silver ? `
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-prof-top2" ${hasExactTop2 ? 'disabled' : ''} title="Select your #1 Gold (${esc(rec.gold)}) and #2 Silver (${esc(rec.silver)}) recommended professions">Top 2 ★</button>
+          ` : ''}
           <button type="button" class="btn btn-secondary btn-xs" id="btn-prof-all" ${activeCount === totalCount ? 'disabled' : ''}>All</button>
           <button type="button" class="btn btn-secondary btn-xs" id="btn-prof-none" ${activeCount === 0 ? 'disabled' : ''}>None</button>
         </div>
@@ -1957,16 +1983,30 @@ function renderProfessionFilterBar() {
       <div class="prof-chip-list">
         ${CRAFTING_PROFESSIONS.map((p) => {
           const active = state.enabledProfessions.has(p.id);
+          const info = rec.byId[p.id];
+          const star = info?.star || null; // 'gold' | 'silver' | null
+          const starHtml = star === 'gold'
+            ? `<span class="prof-star gold" title="#1 Most Recommended Profession (to Lv 60)" aria-label="Gold Star: Most Recommended">★</span>`
+            : star === 'silver'
+              ? `<span class="prof-star silver" title="#2 Runner-Up Profession (to Lv 60)" aria-label="Silver Star: Second Most Recommended">★</span>`
+              : '';
+          const toggleHint = active
+            ? `Currently ON (showing ${p.label} BoP & required gear). Click to hide.`
+            : `Currently OFF (hiding ${p.label} BoP & required gear). Click to include.`;
+          const tooltipText = info?.reason ? `${info.reason}\n${toggleHint}` : toggleHint;
+
           return `
             <button
               type="button"
-              class="prof-chip ${active ? 'active' : ''}"
+              class="prof-chip ${active ? 'active' : ''} ${star ? `prof-rec-${star}` : ''}"
               data-toggle-prof="${p.id}"
+              ${star ? `data-prof-star="${star}"` : ''}
               aria-pressed="${active ? 'true' : 'false'}"
-              title="${active ? `Showing ${p.label} BoP & profession-required gear (click to hide)` : `Hiding ${p.label} BoP & profession-required gear (click to include)`}"
+              title="${esc(tooltipText)}"
             >
-              ${renderWowIcon(p.icon, { size: 18, borderColor: active ? '#f2cf78' : '#4a5060', alt: p.label, fallbackLabel: p.label })}
+              ${renderWowIcon(p.icon, { size: 18, borderColor: active ? '#f2cf78' : star === 'gold' ? '#d4a64a' : star === 'silver' ? '#9ba8bc' : '#4a5060', alt: p.label, fallbackLabel: p.label })}
               <span>${esc(p.label)}</span>
+              ${starHtml}
               <span class="prof-check">${active ? '✓' : '+'}</span>
             </button>
           `;
@@ -2171,12 +2211,19 @@ function bindAhMarketBarEvents() {
   }
 }
 
-function refreshStep3FoundryInPlace() {
+function refreshStep3FoundryInPlace(refreshProfBar = false) {
   state.inspectedSlot = null;
   hideTooltip();
   runGearGeneration(false);
   const eligEl = document.getElementById('step3-eligible-count');
   if (eligEl && state.gearPlan) eligEl.textContent = state.gearPlan.eligibleCount.toLocaleString();
+  if (refreshProfBar) {
+    const profSlot = document.getElementById('prof-filter-bar-slot');
+    if (profSlot) {
+      profSlot.innerHTML = renderProfessionFilterBar();
+      bindProfessionFilterEvents();
+    }
+  }
   const region = document.getElementById('foundry-live-region');
   if (region) {
     region.innerHTML = renderFoundryLiveContent();
@@ -2191,7 +2238,7 @@ function bindProfessionFilterEvents() {
   const repatchBarAndGear = () => {
     slot.innerHTML = renderProfessionFilterBar();
     bindProfessionFilterEvents();
-    refreshStep3FoundryInPlace();
+    refreshStep3FoundryInPlace(false);
   };
 
   slot.querySelectorAll('[data-toggle-prof]').forEach((btn) => {
@@ -2202,6 +2249,25 @@ function bindProfessionFilterEvents() {
       repatchBarAndGear();
     });
   });
+
+  const btnTop2 = slot.querySelector('#btn-prof-top2');
+  if (btnTop2) {
+    btnTop2.addEventListener('click', () => {
+      const rec = recommendProfessions(state.items, {
+        classId: state.classId,
+        specId: state.specId,
+        raceId: state.raceId,
+        level: state.level,
+        includeDungeons: state.includeDungeons,
+        includeRaids: state.includeRaids,
+        includePvp: state.includePvp,
+      }, state.talents);
+      state.enabledProfessions.clear();
+      if (rec.gold) state.enabledProfessions.add(rec.gold);
+      if (rec.silver) state.enabledProfessions.add(rec.silver);
+      repatchBarAndGear();
+    });
+  }
 
   const btnAll = slot.querySelector('#btn-prof-all');
   if (btnAll) {
@@ -2397,7 +2463,7 @@ function bindEvents() {
       if (globalLevelRaf) cancelAnimationFrame(globalLevelRaf);
       globalLevelRaf = requestAnimationFrame(() => {
         globalLevelRaf = null;
-        refreshStep3FoundryInPlace();
+        refreshStep3FoundryInPlace(true);
       });
     }
   };
@@ -2487,7 +2553,7 @@ function bindEvents() {
         if (rafId) cancelAnimationFrame(rafId);
         rafId = requestAnimationFrame(() => {
           rafId = null;
-          refreshStep3FoundryInPlace();
+          refreshStep3FoundryInPlace(false);
         });
       };
       biasSlider.addEventListener('input', (e) => updateBiasLive(Number(e.target.value)));
@@ -2495,13 +2561,13 @@ function bindEvents() {
     }
 
     const chkD = document.getElementById('chk-dungeons');
-    if (chkD) chkD.addEventListener('change', (e) => { state.includeDungeons = e.target.checked; refreshStep3FoundryInPlace(); });
+    if (chkD) chkD.addEventListener('change', (e) => { state.includeDungeons = e.target.checked; refreshStep3FoundryInPlace(true); });
 
     const chkR = document.getElementById('chk-raids');
-    if (chkR) chkR.addEventListener('change', (e) => { state.includeRaids = e.target.checked; refreshStep3FoundryInPlace(); });
+    if (chkR) chkR.addEventListener('change', (e) => { state.includeRaids = e.target.checked; refreshStep3FoundryInPlace(true); });
 
     const chkP = document.getElementById('chk-pvp');
-    if (chkP) chkP.addEventListener('change', (e) => { state.includePvp = e.target.checked; refreshStep3FoundryInPlace(); });
+    if (chkP) chkP.addEventListener('change', (e) => { state.includePvp = e.target.checked; refreshStep3FoundryInPlace(true); });
 
     document.querySelectorAll('[data-foundry-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {

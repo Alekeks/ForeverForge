@@ -10,6 +10,7 @@ import { CLASSES, RACES, getSpec } from './gameMeta.js';
 import {
   buildCombatProfile, evaluateItemEffects, evaluateSetBonus, collectActiveSets,
 } from './effectEngine.js';
+import { getRecommendedAllocation, analyzeTalentModifiers } from './talentEngine.js';
 
 export const GEAR_SLOTS = [
   { key: 'Head', label: 'Head', group: 'Armor', itemSlots: ['Head'] },
@@ -1011,4 +1012,236 @@ export function buildAcquisitionRoadmap(equippedMap) {
       title,
       rows: rows.sort((a, b) => (b.source.effConv || 0) - (a.source.effConv || 0)),
     }));
+}
+
+// ============================================================================
+// Forward-to-60 Profession Recommender (Gold Star #1 & Silver Star #2)
+// ============================================================================
+const profRecCache = new Map();
+let lockedProfCacheItemsRef = null;
+let lockedProfByIdCache = new Map();
+
+function getLockedProfIndex(allItems) {
+  if (lockedProfCacheItemsRef === allItems) return lockedProfByIdCache;
+  const map = new Map();
+  for (const it of allItems) {
+    if (it.rp) {
+      map.set(it.id, it.rp);
+    } else if (it.bop) {
+      const srcs = it.src || [];
+      const crafted = srcs.find((s) => s.k === 'crafted');
+      if (crafted && !srcs.some((s) => s.k !== 'crafted')) {
+        map.set(it.id, crafted.n);
+      }
+    }
+  }
+  lockedProfCacheItemsRef = allItems;
+  lockedProfByIdCache = map;
+  return map;
+}
+
+function mapItemToEquipSlotForRec(it, clsInfo, spec, weaponStyle) {
+  const sl = it.slot;
+  if (sl === 'Thrown') {
+    if (clsInfo.id === 'hunter') return null;
+    return 'Ranged';
+  }
+  if (sl === 'Relic') {
+    const fl = (it.fx || '').toLowerCase();
+    // Avoid crediting Feral-only idols (e.g. Rip/Shred/Rake) to Balance or Restoration Druids
+    if (clsInfo.id === 'druid' && (spec.roleKey === 'caster' || spec.roleKey === 'healer')) {
+      if (/\b(rip|shred|rake|claw|swipe|maul|ferocious bite)\b/.test(fl)) return null;
+    }
+    return 'Ranged';
+  }
+  if (sl === 'Ranged') return 'Ranged';
+  if (sl === 'Shield') {
+    if (spec.roleKey === 'tank' || weaponStyle === '1h_shield' || weaponStyle === 'caster') return 'OffHand';
+    return null;
+  }
+  if (sl === 'Held In Off-hand') {
+    if (spec.roleKey === 'caster' || spec.roleKey === 'healer') return 'OffHand';
+    return null;
+  }
+  if (sl === 'Two-Hand') {
+    if (weaponStyle === '2h' || weaponStyle === '2h_feral' || weaponStyle === 'caster' || weaponStyle === 'ranged_2h') {
+      return 'MainHand';
+    }
+    return null;
+  }
+  if (sl === 'Main Hand' || sl === 'One-Hand') {
+    if (weaponStyle === '2h' || weaponStyle === '2h_feral') return null;
+    return 'MainHand';
+  }
+  if (sl === 'Off Hand') {
+    if (weaponStyle === 'dw' || weaponStyle === 'dw_dagger' || weaponStyle === 'dw_sword') return 'OffHand';
+    return null;
+  }
+  return sl;
+}
+
+const PROF_SYNERGY_BLURBS = {
+  Engineering: 'Goblin Sapper, Battle Chicken haste, explosives & gadgets',
+  Blacksmithing: 'BoP plate/weapons, sharpening stones & endgame plate crafts',
+  Tailoring: 'BoP class robes, spell-school cloth & endgame caster crafts',
+  Leatherworking: 'BoP leather/mail gear, armor kits & Devilsaur/Stormshroud crafts',
+  Enchanting: 'Heart of the Mountain trinkets, BoP relics/wands & self-enchanting',
+  Alchemy: "Alchemist's Stone (+40% potions), flasks, elixirs & mana sustain",
+};
+
+/**
+ * Evaluates all 6 crafting professions from the character's current level forward through Level 60,
+ * combining actual BoP / profession-required gear power gains with WoW: Forever profession utility.
+ * Awards a Gold Star (#1) to the top profession and a Silver Star (#2) to the runner-up.
+ */
+export function recommendProfessions(allItems, config, talentsData) {
+  const {
+    classId, specId, raceId, level,
+    includeDungeons = true, includeRaids = false, includePvp = false,
+  } = config;
+  const clampedLvl = Math.max(1, Math.min(60, Math.floor(level || 60)));
+  // Bucket checkpoints cleanly so dragging between nearby low levels stays super fast
+  const lvlBucket = clampedLvl >= 58 ? 60 : clampedLvl >= 50 ? 50 : clampedLvl >= 40 ? 40 : clampedLvl >= 30 ? 30 : 20;
+  const cacheKey = `${classId}|${specId}|${raceId}|${lvlBucket}|${includeDungeons ? 1 : 0}|${includeRaids ? 1 : 0}|${includePvp ? 1 : 0}`;
+  if (profRecCache.has(cacheKey)) {
+    return profRecCache.get(cacheKey);
+  }
+
+  const clsInfo = CLASSES[classId];
+  const raceInfo = RACES[raceId];
+  const spec = getSpec(classId, specId);
+  const role = spec.roleKey;
+  const faction = raceInfo?.faction || 'A';
+  const profIds = CRAFTING_PROFESSIONS.map((p) => p.id);
+  const lockedProfById = getLockedProfIndex(allItems);
+
+  // Forward checkpoints from current level through 60 (always evaluates Level 60 endgame!)
+  const cpSet = new Set([60]);
+  if (lvlBucket < 58) cpSet.add(50);
+  if (lvlBucket < 40) cpSet.add(35);
+  const checkpoints = [...cpSet].sort((a, b) => a - b);
+
+  // Pre-filter items equippable by this class at 60 (excluding trade tools)
+  const classItems = allItems.filter(
+    (it) => isItemEquippable(it, classId, 60, null) && !/blacksmith hammer|mining pick|skinning knife/i.test(it.name || '')
+  );
+
+  const scores = {};
+  const bestItems = {};
+  for (const pid of profIds) {
+    scores[pid] = 0;
+    bestItems[pid] = new Map();
+  }
+
+  const ct = talentsData?.[classId];
+
+  for (const lvl of checkpoints) {
+    const cpWeight = lvl >= 58 ? 1.0 : lvl >= 50 ? 0.5 : 0.25;
+    const alloc = ct ? getRecommendedAllocation(ct, specId, lvl) : {};
+    const tmods = ct ? analyzeTalentModifiers(classId, specId, ct.trees, alloc) : null;
+    const weights = buildEffectiveWeights(classId, specId, raceId, lvl, tmods);
+    const profile = buildCombatProfile(classId, specId, spec, lvl, tmods);
+    const weaponStyle = tmods?.weaponOverride || spec.weaponStyle;
+
+    const nonProfBest = {};
+    const profBest = {};
+    for (const pid of profIds) profBest[pid] = {};
+
+    for (const it of classItems) {
+      if ((it.req || 0) > lvl) continue;
+      if (it.cls === 'Armor' && lvl < (clsInfo.armor[it.sub] ?? 99)) continue;
+      const eqSlot = mapItemToEquipSlotForRec(it, clsInfo, spec, weaponStyle);
+      if (!eqSlot) continue;
+
+      const src = getBestEligibleSource(it, {
+        classId, faction, level: lvl, includeDungeons, includeRaids, includePvp, enabledProfessions: null,
+      });
+      if (!src) continue;
+
+      const slotRole = eqSlot === 'MainHand' ? 'mainhand' : eqSlot === 'OffHand' ? 'offhand' : eqSlot === 'Ranged' ? 'ranged' : 'normal';
+      const pwr = scoreItem(it, weights, spec, lvl, slotRole, 1.0, profile);
+      const lp = lockedProfById.get(it.id);
+
+      if (!lp) {
+        if (!nonProfBest[eqSlot] || pwr > nonProfBest[eqSlot]) nonProfBest[eqSlot] = pwr;
+      } else if (profBest[lp]) {
+        if (!profBest[lp][eqSlot] || pwr > profBest[lp][eqSlot].pwr) {
+          profBest[lp][eqSlot] = { pwr, it };
+        }
+      }
+    }
+
+    for (const pid of profIds) {
+      for (const [eqSlot, entry] of Object.entries(profBest[pid])) {
+        const basePwr = Math.max(15, nonProfBest[eqSlot] || 15);
+        const ratio = entry.pwr / basePwr;
+        if (ratio >= 0.85 && entry.pwr >= 12) {
+          const upgradeDelta = Math.max(0, entry.pwr - basePwr);
+          const slotGain = (upgradeDelta / Math.max(40, basePwr)) * 85 + Math.min(1.05, ratio) * 10;
+          scores[pid] += slotGain * cpWeight;
+          const prev = bestItems[pid].get(entry.it.name) || 0;
+          if (slotGain * cpWeight > prev) bestItems[pid].set(entry.it.name, slotGain * cpWeight);
+        }
+      }
+    }
+  }
+
+  // Forward-to-60 WoW: Forever profession utility & raid/leveling synergy
+  const synergy = {
+    Engineering:
+      role === 'tank' ? 36 : role === 'melee' ? 38 : role === 'ranged' ? 34 : role === 'caster' ? 26 : 14,
+    Blacksmithing:
+      clsInfo.armor.Plate ? (role === 'tank' ? 28 : role === 'melee' ? 30 : 12) : 0,
+    Tailoring:
+      classId === 'priest' || classId === 'mage' || classId === 'warlock' ? (role === 'healer' ? 28 : 26) : 0,
+    Leatherworking:
+      classId === 'rogue' || classId === 'hunter' || classId === 'druid' || classId === 'shaman'
+        ? (role === 'melee' || role === 'ranged' ? 26 : role === 'tank' ? 24 : 18)
+        : 0,
+    Enchanting:
+      (clsInfo.relicType ? 16 : 12) + (role === 'tank' ? 10 : role === 'caster' || role === 'healer' ? 11 : 6),
+    Alchemy:
+      role === 'healer' ? 25 : role === 'caster' ? 19 : clsInfo.resource === 'Mana' ? 15 : 10,
+  };
+
+  for (const pid of profIds) {
+    scores[pid] += synergy[pid] || 0;
+  }
+
+  const ranked = profIds
+    .map((pid) => ({
+      id: pid,
+      score: +scores[pid].toFixed(1),
+      topItems: [...bestItems[pid].entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 2)
+        .map((x) => x[0]),
+    }))
+    .sort((a, b) => b.score - a.score);
+
+  const byId = {};
+  ranked.forEach((entry, idx) => {
+    const rank = idx + 1;
+    const star = rank === 1 ? 'gold' : rank === 2 ? 'silver' : null;
+    const itemStr = entry.topItems.length ? `Key unlocks: ${entry.topItems.join(', ')}. ` : '';
+    const blurb = PROF_SYNERGY_BLURBS[entry.id] || '';
+    const prefix = rank === 1 ? '★ #1 Most Recommended (to Lv 60): ' : rank === 2 ? '★ #2 Runner-Up (to Lv 60): ' : '';
+    byId[entry.id] = {
+      ...entry,
+      rank,
+      star,
+      reason: `${prefix}${itemStr}${blurb}`.trim(),
+    };
+  });
+
+  const result = {
+    gold: ranked[0]?.id || null,
+    silver: ranked[1]?.id || null,
+    byId,
+    ranked,
+  };
+
+  if (profRecCache.size > 64) profRecCache.clear();
+  profRecCache.set(cacheKey, result);
+  return result;
 }
