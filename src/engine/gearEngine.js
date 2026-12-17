@@ -11,6 +11,7 @@ import {
   buildCombatProfile, evaluateItemEffects, evaluateSetBonus, collectActiveSets,
 } from './effectEngine.js';
 import { getRecommendedAllocation, analyzeTalentModifiers } from './talentEngine.js';
+import { getEffectiveEnchantingSkill, selectEnchantsForEquipment } from './enchantEngine.js';
 
 export const GEAR_SLOTS = [
   { key: 'Head', label: 'Head', group: 'Armor', itemSlots: ['Head'] },
@@ -735,8 +736,27 @@ export function generateGearPlan(allItems, config, talentMods, setsData = {}) {
     const filteredOh = ohPool.filter((e) => !(mhUniq && e.item.id === mhId));
     const ohPlan = curateSlotOptions(filteredOh, convenienceBias, 8);
 
-    const twoHScore = twoHPlan.selected?.power || 0;
-    const comboScore = (mhPlan.selected?.power || 0) + (ohPlan.selected?.power || 0);
+    const { skill: effEnchSkill } = getEffectiveEnchantingSkill(config);
+    let twoHScore = twoHPlan.selected?.power || 0;
+    let comboScore = (mhPlan.selected?.power || 0) + (ohPlan.selected?.power || 0);
+    if (effEnchSkill > 0) {
+      if (twoHPlan.selected) {
+        twoHScore += selectEnchantsForEquipment(
+          { MainHand: twoHPlan.selected },
+          { faction, effectiveSkill: effEnchSkill },
+          weights,
+          combatProfile
+        ).totalPower;
+      }
+      if (mhPlan.selected) {
+        comboScore += selectEnchantsForEquipment(
+          { MainHand: mhPlan.selected, OffHand: ohPlan.selected },
+          { faction, effectiveSkill: effEnchSkill },
+          weights,
+          combatProfile
+        ).totalPower;
+      }
+    }
 
     slotPools.MainHand = [...mhPool, ...twoHPool];
     slotPools.OffHand = filteredOh;
@@ -769,7 +789,8 @@ export function generateGearPlan(allItems, config, talentMods, setsData = {}) {
 /**
  * Computes the complete live Character Stat Overview for the currently selected 17-slot gear set,
  * including base level stats, reworked WoW: Forever racials, active talent bonuses,
- * active Item Set bonuses, weapon/trinket proc DPS, shield reflect DPS, active block %, and effective block value!
+ * active Item Set bonuses, active Enchantments (by Enchanting skill or full 300 at Lv 60),
+ * weapon/trinket proc DPS, shield reflect DPS, active block %, and effective block value!
  */
 export function computeStatOverview(equippedMap, config, talentMods, setsData = {}) {
   const { classId, specId, raceId, level } = config;
@@ -879,6 +900,39 @@ export function computeStatOverview(equippedMap, config, talentMods, setsData = 
   gear.bv += totalBonusStats.bv || 0;
   gear.mp5 += totalBonusStats.mp5 || 0;
 
+  // Evaluate Active Enchantments (by user's Enchanting skill slider, OR full 300 automatically at Lv 60!)
+  const { skill: effectiveEnchantSkill, mode: enchantMode } = getEffectiveEnchantingSkill(config);
+  const enchantPlan = selectEnchantsForEquipment(
+    equippedMap,
+    {
+      faction: raceInfo?.faction || 'A',
+      effectiveSkill: effectiveEnchantSkill,
+      overrides: config.enchantOverrides || {},
+    },
+    weights,
+    combatProfile
+  );
+  procDps += enchantPlan.totalProcDps || 0;
+  gear.totalPower += enchantPlan.totalPower || 0;
+
+  const es = enchantPlan.totalStats || {};
+  gear.str += es.str || 0;
+  gear.agi += es.agi || 0;
+  gear.sta += es.sta || 0;
+  gear.int += es.int || 0;
+  gear.spi += es.spi || 0;
+  gear.arm += es.arm || 0;
+  gear.ap += es.ap || 0;
+  gear.sp += es.sp || 0;
+  gear.sd += es.sd || 0;
+  gear.heal += es.heal || 0;
+  gear.hit += es.hit || 0;
+  gear.crit += es.crit || 0;
+  gear.haste += es.haste || 0;
+  gear.def += es.def || 0;
+  gear.blk += es.blk || 0;
+  gear.mp5 += es.mp5 || 0;
+
   const totalStr = Math.round(base.str * lvlScale) + gear.str;
   const totalAgi = Math.round(base.agi * lvlScale) + gear.agi;
   const totalSta = Math.round(base.sta * lvlScale) + gear.sta;
@@ -964,6 +1018,9 @@ export function computeStatOverview(equippedMap, config, talentMods, setsData = 
     reflectDps: +reflectDps.toFixed(1),
     mitigationDps: +mitigationDps.toFixed(1),
     activeSets,
+    enchants: enchantPlan.bySlot,
+    effectiveEnchantSkill,
+    enchantMode,
     combatProfile,
     avgIlvl: gear.ilvlCount ? +(gear.ilvlSum / gear.ilvlCount).toFixed(1) : 0,
     avgConvenience: gear.convCount ? Math.round(gear.convSum / gear.convCount) : 0,

@@ -22,7 +22,7 @@ import (
 
 // Build-time metadata (overridden via -ldflags in CI and build scripts).
 var (
-	AppVersion = "v1.4.2"
+	AppVersion = "v1.5.0"
 	RepoOwner  = "Alekeks"
 	RepoName   = "ForeverForge"
 )

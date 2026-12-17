@@ -12,6 +12,7 @@ import {
   GEAR_SLOTS, QUALITY_META, CRAFTING_PROFESSIONS, getConvenienceMeta, formatSourceLine,
   generateGearPlan, computeStatOverview, buildAcquisitionRoadmap, recommendProfessions,
 } from './engine/gearEngine.js';
+import { getEnchantingTierLabel } from './engine/enchantEngine.js';
 import {
   CLASS_ICONS, RACE_ICONS, FACTION_ICONS, SPEC_ICONS, EMPTY_SLOT_ICONS,
   wowIconUrl, fallbackIconUri, renderWowIcon,
@@ -50,6 +51,10 @@ const state = {
   includePvp: false,
   // Enabled crafting professions for BoP & profession-required gear (no 2-profession cap!)
   enabledProfessions: new Set(),
+  // Enchanting skill slider (1–300 when Enchanting is selected; auto 300 at Lv 60 even if unselected!)
+  enchantingLevel: 300,
+  enchantingLevelCustomized: false,
+  enchantOverrides: {},
 
   // Faction Auction House tracker (defaults to US PvE, auto-synced to character faction)
   ahRegion: 'us',
@@ -66,6 +71,7 @@ const state = {
   updaterError: '',
 
   gearPlan: null,
+  lastStats: null,
   equipped: {},
   inspectedSlot: null,
   foundryTab: 'slots', // 'slots' | 'roadmap' | 'guide'
@@ -192,6 +198,7 @@ function runGearGeneration(preserveOverrides = false) {
     includePvp: state.includePvp,
     convenienceBias: state.convenienceBias,
     enabledProfessions: state.enabledProfessions,
+    enchantingLevel: state.enchantingLevel,
   }, tmods, state.sets);
 
   state.gearPlan = plan;
@@ -363,7 +370,7 @@ function getEquippedCountForSet(sid) {
   return count;
 }
 
-function showItemTooltip(ev, item, source, effectEval = null) {
+function showItemTooltip(ev, item, source, effectEval = null, enchantObj = null) {
   if (!item) return;
   const tt = ensureTooltip();
   const qm = QUALITY_META[item.q] || QUALITY_META[1];
@@ -414,6 +421,18 @@ function showItemTooltip(ev, item, source, effectEval = null) {
         if (!greenEquips.includes(part)) greenEquips.push(part);
       }
     }
+  }
+
+  // Active Enchant & Recipe Source Block
+  let enchantBlock = '';
+  if (enchantObj) {
+    enchantBlock = `
+      <div class="tt-wow-green" style="margin-top:4px">✦ ${esc(enchantObj.effectText)}${enchantObj.evalTag ? ` (${esc(enchantObj.evalTag)})` : ''}</div>
+      <div class="tt-wow-ench-src">
+        <div><strong>${esc(enchantObj.fullName)}</strong> · Enchanting ${enchantObj.skill}</div>
+        <div class="tt-wow-ench-loc">${esc(enchantObj.sourceText)}</div>
+      </div>
+    `;
   }
 
   // Evaluated Combat Effect Impact (Procs, Extra Attacks, Shield Reflect, Block Procs)
@@ -488,6 +507,7 @@ function showItemTooltip(ev, item, source, effectEval = null) {
     ${item.req ? `<div class="tt-wow-white" style="margin-top:3px">Requires Level ${item.req}</div>` : ''}
     ${item.rp ? `<div class="tt-wow-white">Requires ${esc(item.rp)}</div>` : ''}
     ${greenEquips.map((l) => `<div class="tt-wow-green">${esc(l)}</div>`).join('')}
+    ${enchantBlock}
     ${effectBlock}
     ${setBlock}
     ${source ? `<div class="tt-wow-src">${esc(formatSourceLine(source))}</div>` : ''}
@@ -1516,6 +1536,28 @@ function renderStatSidebar(stats, tmods) {
           </div>
 
           ${(() => {
+            const activeEnchEntries = Object.entries(stats.enchants || {}).filter(([, v]) => v?.selected);
+            if (!activeEnchEntries.length) return '';
+            const modeLabel = stats.enchantMode === 'level60'
+              ? 'Lv 60 Auto · 300/300'
+              : `Skill ${stats.effectiveEnchantSkill}/300`;
+            return `
+              <div class="active-enchants-box">
+                <div class="active-enchants-head">
+                  <span>✦ Active Enchants (${activeEnchEntries.length})</span>
+                  <span class="active-enchants-mode">${esc(modeLabel)}</span>
+                </div>
+                <div class="active-enchants-list">
+                  ${activeEnchEntries.map(([slotKey, v]) => {
+                    const slObj = GEAR_SLOTS.find((s) => s.key === slotKey);
+                    return `<div class="active-ench-line"><span>${esc(slObj?.label || slotKey)}</span><strong>${esc(v.selected.name)}</strong></div>`;
+                  }).join('')}
+                </div>
+              </div>
+            `;
+          })()}
+
+          ${(() => {
             const shownSets = (stats.activeSets || []).filter((s) => s.activeCount > 0);
             if (!shownSets.length) return '';
             return `
@@ -1550,7 +1592,7 @@ function renderStatSidebar(stats, tmods) {
   `;
 }
 
-function renderSlotCards() {
+function renderSlotCards(stats) {
   const groups = ['Armor', 'Accessories', 'Weapons'];
   const mhIs2H = state.equipped.MainHand?.item?.slot === 'Two-Hand';
 
@@ -1601,6 +1643,7 @@ function renderSlotCards() {
             const setCount = setDef ? getEquippedCountForSet(it.sid) : 0;
             const setHasActive = setDef ? setDef.bonuses.some((b) => setCount >= b.c) : false;
             const effectTags = (entry.effectEval?.tags || []).slice(0, 2);
+            const ench = stats?.enchants?.[sl.key]?.selected || null;
 
             return `
               <button class="slot-card ${state.inspectedSlot === sl.key ? 'active-inspect' : ''}" data-inspect-slot="${sl.key}" data-hover-item="${it.id}" data-hover-slot="${sl.key}">
@@ -1629,6 +1672,12 @@ function renderSlotCards() {
                     ${effectTags.map((t) => `<span class="effect-chip">${esc(t)}</span>`).join('')}
                   </div>
                 ` : ''}
+                ${ench ? `
+                  <div class="slot-enchant-line" title="${esc(`${ench.fullName} (Enchanting ${ench.skill}) — ${ench.sourceText}`)}">
+                    <span class="slot-enchant-name">✦ ${esc(ench.name)}</span>
+                    <span class="slot-enchant-skill">Ench ${ench.skill}</span>
+                  </div>
+                ` : ''}
                 <div class="item-src-line">${esc(formatSourceLine(entry.source))}</div>
                 ${priceHtml ? `<div class="item-price-row">${priceHtml}</div>` : ''}
                 <div class="slot-card-foot">
@@ -1644,11 +1693,19 @@ function renderSlotCards() {
   }).join('');
 }
 
-function renderRoadmapView() {
+function renderRoadmapView(stats) {
   const phases = buildAcquisitionRoadmap(state.equipped);
   const totalCount = phases.reduce((acc, p) => acc + p.rows.length, 0);
   const ownedCount = phases.reduce((acc, p) => acc + p.rows.filter((r) => state.ownedItems.has(r.item.id)).length, 0);
   const cost = computeEquippedCostSummary(state.equipped, state.ahEntry, state.ownedItems);
+
+  // Collect active enchants across equipped slots for the Enchanting Formulas Checklist
+  const enchantRows = [];
+  for (const sl of GEAR_SLOTS) {
+    const eEntry = stats?.enchants?.[sl.key]?.selected;
+    if (!eEntry) continue;
+    enchantRows.push({ slotLabel: sl.label, slotKey: sl.key, ench: eEntry });
+  }
 
   return `
     <div class="panel" style="margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
@@ -1697,6 +1754,36 @@ function renderRoadmapView() {
         }).join('')}
       </section>
     `).join('')}
+
+    ${enchantRows.length ? `
+      <section class="roadmap-phase roadmap-enchants">
+        <h3>
+          <span>✦ Enchanting Formulas &amp; Recipe Sources (Skill ≤ ${stats.effectiveEnchantSkill})</span>
+          <span style="font-family:var(--font-mono);font-size:12px;color:#c9a0ff">${enchantRows.length} enchanted slot${enchantRows.length === 1 ? '' : 's'}</span>
+        </h3>
+        ${enchantRows.map(({ slotLabel, ench }) => `
+          <div class="roadmap-ench-row">
+            <span class="slot-label">${esc(slotLabel)}</span>
+            <div style="display:flex;align-items:center;gap:9px;min-width:0">
+              ${renderWowIcon('trade_engraving', { size: 28, borderColor: '#a370f7', alt: ench.fullName, fallbackLabel: 'EN' })}
+              <div style="min-width:0">
+                <div style="font-weight:700;color:#d9c2ff">
+                  ${ench.formulaId
+                    ? `<a href="https://www.wowhead.com/forever/item=${ench.formulaId}" target="_blank" rel="noopener" style="color:#d9c2ff">${esc(ench.fullName)} ↗</a>`
+                    : esc(ench.fullName)
+                  }
+                </div>
+                <div style="font-size:11.5px;color:var(--wow-green)">${esc(ench.effectText)}${ench.evalTag ? ` · ${esc(ench.evalTag)}` : ''}</div>
+              </div>
+            </div>
+            <div style="font-size:12px;color:var(--text-secondary)">${esc(ench.sourceText)}</div>
+            <div style="text-align:right">
+              <span class="ench-skill-badge">Skill ${ench.skill}</span>
+            </div>
+          </div>
+        `).join('')}
+      </section>
+    ` : ''}
   `;
 }
 
@@ -1713,13 +1800,14 @@ function renderSystemsGuideView() {
   `;
 }
 
-function renderSlotDrawer() {
+function renderSlotDrawer(stats) {
   if (!state.inspectedSlot || !state.gearPlan) return '';
   const sl = GEAR_SLOTS.find((s) => s.key === state.inspectedSlot);
   const sp = state.gearPlan.slotPlans[state.inspectedSlot];
   const currentEntry = state.equipped[state.inspectedSlot];
   if (!sl || !sp) return '';
   const marketLabel = getActiveMarketLabel();
+  const slotEnch = stats?.enchants?.[sl.key] || null;
 
   return `
     <div class="drawer-backdrop" id="drawer-backdrop">
@@ -1727,11 +1815,50 @@ function renderSlotDrawer() {
         <div class="drawer-head">
           <div>
             <h2>${esc(sl.label)} — Alternates &amp; Paths</h2>
-            <div style="font-size:12px;color:var(--text-secondary)">Compare stat power, combat procs, set bonuses, acquisition ease, and live ${esc(marketLabel)} prices. <a href="${UMBRAL_HOME}" target="_blank" rel="noopener" style="color:var(--gold)">Data by Umbral Market ↗</a></div>
+            <div style="font-size:12px;color:var(--text-secondary)">Compare stat power, combat procs, set bonuses, enchants, acquisition ease, and live ${esc(marketLabel)} prices. <a href="${UMBRAL_HOME}" target="_blank" rel="noopener" style="color:var(--gold)">Data by Umbral Market ↗</a></div>
           </div>
           <button class="btn btn-secondary btn-sm" id="btn-close-drawer">Close ✕</button>
         </div>
         <div class="drawer-body">
+          ${slotEnch ? (() => {
+            const sel = slotEnch.selected;
+            const modeTag = stats.enchantMode === 'level60'
+              ? 'Lv 60 Full Enchants (300/300)'
+              : `Your Enchanting Skill: ${stats.effectiveEnchantSkill}/300`;
+            return `
+              <div class="drawer-enchant-box">
+                <div class="drawer-enchant-head">
+                  <div style="display:flex;align-items:center;gap:8px">
+                    ${renderWowIcon('trade_engraving', { size: 28, borderColor: '#a370f7', alt: sel.fullName, fallbackLabel: 'EN' })}
+                    <div>
+                      <div class="drawer-enchant-title">✦ ${esc(sel.fullName)}</div>
+                      <div class="drawer-enchant-sub">${esc(sel.effectText)}${sel.evalTag ? ` · ${esc(sel.evalTag)}` : ''}</div>
+                    </div>
+                  </div>
+                  <span class="ench-skill-badge" title="${esc(modeTag)}">Req Skill ${sel.skill}</span>
+                </div>
+                <div class="drawer-enchant-src">
+                  <div><strong>Recipe Source:</strong> ${esc(sel.sourceText)}</div>
+                  ${sel.formulaId ? `<a href="https://www.wowhead.com/forever/item=${sel.formulaId}" target="_blank" rel="noopener" style="font-size:11.5px;color:#c9a0ff;white-space:nowrap">Formula on Wowhead ↗</a>` : ''}
+                </div>
+                ${slotEnch.options.length > 1 ? `
+                  <div class="drawer-enchant-alts">
+                    <span class="drawer-enchant-alts-lbl">Eligible Enchants (≤ ${stats.effectiveEnchantSkill}):</span>
+                    ${slotEnch.options.map((optE) => `
+                      <button
+                        type="button"
+                        class="ench-opt-btn ${optE.id === sel.id ? 'active' : ''}"
+                        data-pick-enchant-slot="${sl.key}"
+                        data-pick-enchant-id="${optE.id}"
+                        title="${esc(`${optE.fullName} (Skill ${optE.skill}) — ${optE.sourceText}`)}"
+                      >${esc(optE.name)} <span class="ench-opt-sk">(${optE.skill})</span></button>
+                    `).join('')}
+                  </div>
+                ` : ''}
+              </div>
+            `;
+          })() : ''}
+
           ${sp.options.map((opt) => {
             const it = opt.item;
             const qm = QUALITY_META[it.q] || QUALITY_META[1];
@@ -1924,16 +2051,20 @@ function renderFoundryLiveContent() {
     specId: state.specId,
     raceId: state.raceId,
     level: state.level,
+    enabledProfessions: state.enabledProfessions,
+    enchantingLevel: state.enchantingLevel,
+    enchantOverrides: state.enchantOverrides,
   }, tmods, state.sets);
+  state.lastStats = stats;
 
   return `
     <div class="foundry-layout">
       ${renderStatSidebar(stats, tmods)}
       <main>
-        ${state.foundryTab === 'slots' ? renderSlotCards() : state.foundryTab === 'roadmap' ? renderRoadmapView() : renderSystemsGuideView()}
+        ${state.foundryTab === 'slots' ? renderSlotCards(stats) : state.foundryTab === 'roadmap' ? renderRoadmapView(stats) : renderSystemsGuideView()}
       </main>
     </div>
-    ${renderSlotDrawer()}
+    ${renderSlotDrawer(stats)}
   `;
 }
 
@@ -1955,6 +2086,9 @@ function renderProfessionFilterBar() {
     state.enabledProfessions.size === 2 &&
     state.enabledProfessions.has(rec.gold) &&
     state.enabledProfessions.has(rec.silver);
+
+  const hasEnchanting = state.enabledProfessions.has('Enchanting');
+  const enchMilestones = [75, 150, 225, 300];
 
   return `
     <div class="prof-filter-bar">
@@ -2012,6 +2146,43 @@ function renderProfessionFilterBar() {
           `;
         }).join('')}
       </div>
+      ${hasEnchanting ? `
+        <div class="enchant-skill-row" id="enchant-skill-row">
+          <div class="enchant-skill-left">
+            ${renderWowIcon('trade_engraving', { size: 20, borderColor: '#a370f7', alt: 'Enchanting', fallbackLabel: 'EN' })}
+            <label for="enchanting-level-slider" class="enchant-skill-lbl">Enchanting Skill</label>
+            <span class="ench-tier-pill" id="ench-tier-readout">${esc(getEnchantingTierLabel(state.enchantingLevel))}</span>
+          </div>
+          <div class="enchant-skill-slider-wrap">
+            <input
+              id="enchanting-level-slider"
+              class="range-input range-ench"
+              type="range"
+              min="1"
+              max="300"
+              step="1"
+              value="${state.enchantingLevel}"
+              aria-label="Enchanting Skill Level"
+            />
+            <span class="ench-level-readout" id="ench-level-readout">${state.enchantingLevel} / 300</span>
+          </div>
+          <div class="enchant-skill-milestones" role="group" aria-label="Enchanting Skill Milestones">
+            ${enchMilestones.map((m) => `
+              <button
+                type="button"
+                class="ench-mile-btn ${state.enchantingLevel === m ? 'active' : ''}"
+                data-pick-ench-lvl="${m}"
+                title="Set Enchanting skill to ${m} (${getEnchantingTierLabel(m)})"
+              >${m}</button>
+            `).join('')}
+          </div>
+        </div>
+      ` : state.level >= 60 ? `
+        <div class="enchant-auto60-bar" id="enchant-auto60-bar">
+          ${renderWowIcon('trade_engraving', { size: 18, borderColor: '#a370f7', alt: 'Enchanting', fallbackLabel: 'EN' })}
+          <span><strong>✦ Level 60 Endgame Enchants Active (300/300)</strong> — Full Artisan enchants &amp; recipe sources are included automatically at Level 60. Select <em>Enchanting</em> above to cap to a lower skill level.</span>
+        </div>
+      ` : ''}
     </div>
   `;
 }
@@ -2125,7 +2296,9 @@ function bindFoundryLiveEvents() {
       const spOpt = state.gearPlan?.slotPlans?.[slotKey]?.options?.find((o) => o.item.id === id);
       const src = spOpt?.source || state.equipped?.[slotKey]?.source || item.src?.[0];
       const effEval = spOpt?.effectEval || (state.equipped?.[slotKey]?.item?.id === id ? state.equipped[slotKey].effectEval : null);
-      showItemTooltip(ev, item, src, effEval);
+      const isEquippedItem = state.equipped?.[slotKey]?.item?.id === id;
+      const enchObj = isEquippedItem ? (state.lastStats?.enchants?.[slotKey]?.selected || null) : null;
+      showItemTooltip(ev, item, src, effEval, enchObj);
     });
     el.addEventListener('mousemove', positionTooltip);
     el.addEventListener('mouseleave', hideTooltip);
@@ -2152,6 +2325,20 @@ function bindFoundryLiveEvents() {
       bindFoundryLiveEvents();
     });
   }
+
+  region.querySelectorAll('[data-pick-enchant-slot]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const slotKey = btn.dataset.pickEnchantSlot;
+      const enchantId = btn.dataset.pickEnchantId;
+      if (slotKey && enchantId) {
+        state.enchantOverrides[slotKey] = enchantId;
+        hideTooltip();
+        region.innerHTML = renderFoundryLiveContent();
+        bindFoundryLiveEvents();
+      }
+    });
+  });
 
   region.querySelectorAll('[data-equip-slot]').forEach((btn) => {
     btn.addEventListener('click', (ev) => {
@@ -2235,6 +2422,12 @@ function bindProfessionFilterEvents() {
   const slot = document.getElementById('prof-filter-bar-slot');
   if (!slot) return;
 
+  const ensureDefaultEnchantSkill = () => {
+    if (state.enabledProfessions.has('Enchanting') && !state.enchantingLevelCustomized) {
+      state.enchantingLevel = state.level >= 60 ? 300 : Math.min(300, Math.max(1, state.level * 5));
+    }
+  };
+
   const repatchBarAndGear = () => {
     slot.innerHTML = renderProfessionFilterBar();
     bindProfessionFilterEvents();
@@ -2244,8 +2437,12 @@ function bindProfessionFilterEvents() {
   slot.querySelectorAll('[data-toggle-prof]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const pid = btn.dataset.toggleProf;
-      if (state.enabledProfessions.has(pid)) state.enabledProfessions.delete(pid);
-      else state.enabledProfessions.add(pid);
+      if (state.enabledProfessions.has(pid)) {
+        state.enabledProfessions.delete(pid);
+      } else {
+        state.enabledProfessions.add(pid);
+        if (pid === 'Enchanting') ensureDefaultEnchantSkill();
+      }
       repatchBarAndGear();
     });
   });
@@ -2265,6 +2462,7 @@ function bindProfessionFilterEvents() {
       state.enabledProfessions.clear();
       if (rec.gold) state.enabledProfessions.add(rec.gold);
       if (rec.silver) state.enabledProfessions.add(rec.silver);
+      ensureDefaultEnchantSkill();
       repatchBarAndGear();
     });
   }
@@ -2273,6 +2471,7 @@ function bindProfessionFilterEvents() {
   if (btnAll) {
     btnAll.addEventListener('click', () => {
       for (const p of CRAFTING_PROFESSIONS) state.enabledProfessions.add(p.id);
+      ensureDefaultEnchantSkill();
       repatchBarAndGear();
     });
   }
@@ -2284,6 +2483,40 @@ function bindProfessionFilterEvents() {
       repatchBarAndGear();
     });
   }
+
+  // Smooth continuous dragging for Enchanting Skill Slider (NEVER unmounts #prof-filter-bar-slot while dragging!)
+  let enchRaf = null;
+  const applyEnchantSkillLive = (val, syncSlider = false) => {
+    const clamped = Math.max(1, Math.min(300, Math.round(val)));
+    state.enchantingLevel = clamped;
+    state.enchantingLevelCustomized = true;
+    const slider = slot.querySelector('#enchanting-level-slider');
+    if (syncSlider && slider && Number(slider.value) !== clamped) slider.value = String(clamped);
+    const readout = slot.querySelector('#ench-level-readout');
+    if (readout) readout.textContent = `${clamped} / 300`;
+    const tierEl = slot.querySelector('#ench-tier-readout');
+    if (tierEl) tierEl.textContent = getEnchantingTierLabel(clamped);
+    slot.querySelectorAll('[data-pick-ench-lvl]').forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.pickEnchLvl) === clamped);
+    });
+    if (enchRaf) cancelAnimationFrame(enchRaf);
+    enchRaf = requestAnimationFrame(() => {
+      enchRaf = null;
+      refreshStep3FoundryInPlace(false);
+    });
+  };
+
+  const enchSlider = slot.querySelector('#enchanting-level-slider');
+  if (enchSlider) {
+    enchSlider.addEventListener('input', (e) => applyEnchantSkillLive(Number(e.target.value), false));
+    enchSlider.addEventListener('change', (e) => applyEnchantSkillLive(Number(e.target.value), false));
+  }
+
+  slot.querySelectorAll('[data-pick-ench-lvl]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      applyEnchantSkillLive(Number(btn.dataset.pickEnchLvl), true);
+    });
+  });
 }
 
 function bindStep2TalentEvents() {
@@ -2396,6 +2629,9 @@ function bindEvents() {
   let globalLevelRaf = null;
   const applyLevelChangeLive = (val, source = 'global') => {
     state.level = val;
+    if (!state.enchantingLevelCustomized) {
+      state.enchantingLevel = val >= 60 ? 300 : Math.min(300, Math.max(1, val * 5));
+    }
     syncTalentsForLevel(val);
     state.gearPlan = null;
 
@@ -2487,6 +2723,7 @@ function bindEvents() {
         state.raceId = validRaces[0].id;
       }
       resetTalentsToRecommended();
+      state.enchantOverrides = {};
       state.gearPlan = null;
       render();
       if (getCurrentFactionCode() !== prevFaction) syncFactionAhPrices(false);
@@ -2497,6 +2734,7 @@ function bindEvents() {
     btn.addEventListener('click', () => {
       state.specId = btn.dataset.pickSpec;
       resetTalentsToRecommended();
+      state.enchantOverrides = {};
       state.gearPlan = null;
       render();
     });

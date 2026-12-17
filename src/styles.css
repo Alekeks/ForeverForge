@@ -2451,6 +2451,328 @@ a:hover { text-decoration: underline; }
   color: var(--text-muted);
 }
 
+/* ============================================================================
+   Enchanting Skill Slider, Level 60 Auto Banner, Slot Enchants & Recipes
+   ============================================================================ */
+.enchant-skill-row {
+  margin-top: 2px;
+  padding: 9px 12px;
+  border-radius: 7px;
+  background: linear-gradient(90deg, rgba(139, 92, 246, 0.14) 0%, rgba(18, 22, 33, 0.94) 60%);
+  border: 1px solid rgba(163, 112, 247, 0.42);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.enchant-skill-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.enchant-skill-lbl {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #d9c2ff;
+  user-select: none;
+}
+.ench-tier-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(163, 112, 247, 0.2);
+  border: 1px solid rgba(163, 112, 247, 0.48);
+  color: #e4d4ff;
+}
+.enchant-skill-slider-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 220px;
+  min-width: 190px;
+  max-width: 380px;
+}
+.range-input.range-ench {
+  flex: 1;
+  height: 7px;
+  background: linear-gradient(90deg, rgba(124, 77, 255, 0.35), rgba(196, 155, 255, 0.55));
+}
+.range-input.range-ench::-webkit-slider-thumb {
+  background: radial-gradient(circle at 35% 35%, #f0e4ff, #a370f7 68%, #5b2fc9);
+  border-color: #e4d4ff;
+  box-shadow: 0 0 8px rgba(163, 112, 247, 0.65);
+}
+.range-input.range-ench::-moz-range-thumb {
+  background: radial-gradient(circle at 35% 35%, #f0e4ff, #a370f7 68%, #5b2fc9);
+  border-color: #e4d4ff;
+  box-shadow: 0 0 8px rgba(163, 112, 247, 0.65);
+}
+.ench-level-readout {
+  min-width: 64px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #e8dcff;
+}
+.enchant-skill-milestones {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.ench-mile-btn {
+  padding: 3px 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(163, 112, 247, 0.35);
+  background: rgba(14, 17, 26, 0.9);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+.ench-mile-btn:hover {
+  border-color: #c9a0ff;
+  color: #f0e4ff;
+}
+.ench-mile-btn.active {
+  background: rgba(163, 112, 247, 0.28);
+  border-color: #d9c2ff;
+  color: #ffffff;
+}
+
+.enchant-auto60-bar {
+  margin-top: 2px;
+  padding: 7px 11px;
+  border-radius: 7px;
+  background: linear-gradient(90deg, rgba(139, 92, 246, 0.13) 0%, rgba(16, 20, 30, 0.92) 70%);
+  border: 1px solid rgba(163, 112, 247, 0.36);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+.enchant-auto60-bar strong {
+  color: #e4d4ff;
+}
+.enchant-auto60-bar em {
+  color: var(--wow-yellow);
+  font-style: normal;
+  font-weight: 600;
+}
+
+/* Stat Sidebar Active Enchants Summary */
+.active-enchants-box {
+  margin-top: 11px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: linear-gradient(180deg, rgba(139, 92, 246, 0.12), rgba(12, 15, 22, 0.92));
+  border: 1px solid rgba(163, 112, 247, 0.35);
+}
+.active-enchants-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #d9c2ff;
+  margin-bottom: 5px;
+}
+.active-enchants-mode {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: #b794f4;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.active-enchants-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.active-ench-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.active-ench-line strong {
+  color: var(--wow-green);
+  font-weight: 600;
+  text-align: right;
+  font-size: 11px;
+}
+
+/* Slot Card Enchant Strip */
+.slot-enchant-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 7px;
+  border-radius: 4px;
+  background: rgba(139, 92, 246, 0.13);
+  border: 1px solid rgba(163, 112, 247, 0.34);
+  font-size: 11px;
+  margin-top: 2px;
+}
+.slot-enchant-name {
+  color: var(--wow-green);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.slot-enchant-skill {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: #d9c2ff;
+  white-space: nowrap;
+}
+
+/* WoW GameTooltip Enchant Source Block */
+.tt-wow-ench-src {
+  margin-top: 5px;
+  padding: 5px 7px;
+  border-radius: 4px;
+  background: rgba(139, 92, 246, 0.14);
+  border: 1px solid rgba(163, 112, 247, 0.38);
+  color: #e4d4ff;
+  font-size: 11px;
+  line-height: 1.35;
+}
+.tt-wow-ench-loc {
+  color: #c5b4e3;
+  margin-top: 2px;
+}
+
+/* Alternates Drawer Recommended Enchant & Switcher Panel */
+.drawer-enchant-box {
+  margin-bottom: 14px;
+  padding: 11px 13px;
+  border-radius: 8px;
+  background: linear-gradient(180deg, rgba(139, 92, 246, 0.16) 0%, rgba(15, 18, 28, 0.96) 100%);
+  border: 1px solid rgba(163, 112, 247, 0.48);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.drawer-enchant-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.drawer-enchant-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #e8dcff;
+}
+.drawer-enchant-sub {
+  font-size: 12px;
+  color: var(--wow-green);
+  font-weight: 600;
+}
+.drawer-enchant-src {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 9px;
+  border-radius: 5px;
+  background: rgba(9, 12, 19, 0.72);
+  border: 1px solid rgba(163, 112, 247, 0.25);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.drawer-enchant-src strong {
+  color: #d9c2ff;
+}
+.drawer-enchant-alts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.drawer-enchant-alts-lbl {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+.ench-opt-btn {
+  padding: 4px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(163, 112, 247, 0.3);
+  background: rgba(14, 17, 26, 0.9);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+.ench-opt-btn:hover {
+  border-color: #c9a0ff;
+  color: #ffffff;
+}
+.ench-opt-btn.active {
+  background: rgba(163, 112, 247, 0.28);
+  border-color: #e4d4ff;
+  color: #ffffff;
+}
+.ench-opt-sk {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: #c9a0ff;
+}
+.ench-skill-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: rgba(163, 112, 247, 0.2);
+  border: 1px solid rgba(163, 112, 247, 0.45);
+  color: #e4d4ff;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* Acquisition Roadmap Enchanting Formulas Checklist */
+.roadmap-enchants {
+  border-color: rgba(163, 112, 247, 0.36);
+}
+.roadmap-enchants h3 {
+  color: #e4d4ff;
+}
+.roadmap-ench-row {
+  display: grid;
+  grid-template-columns: 92px minmax(220px, 1.2fr) minmax(220px, 1.4fr) 92px;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.roadmap-ench-row:hover {
+  background: rgba(139, 92, 246, 0.08);
+}
+
 /* Responsive */
 @media (max-width: 1180px) {
   .forge-grid { grid-template-columns: 1fr; }
@@ -2463,6 +2785,7 @@ a:hover { text-decoration: underline; }
   .topbar { margin: 0 -14px 16px; padding: 10px 14px; }
   .class-grid { grid-template-columns: repeat(2, 1fr); }
   .roadmap-row { grid-template-columns: 24px 1fr; gap: 4px; }
+  .roadmap-ench-row { grid-template-columns: 1fr; gap: 6px; }
   .step-label { display: none; }
   .upd-version-row { grid-template-columns: 1fr; }
 }
